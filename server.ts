@@ -57,6 +57,8 @@ function writeSeparatedMemberVaults(user: UserRecord): void {
       planName: user.planName,
       planAmount: user.planAmount,
       paymentScreenshot: user.paymentScreenshot || '',
+      utrNumber: user.utrNumber || '',
+      paymentSubmittedAt: user.paymentSubmittedAt || '',
       verificationStatus: user.verificationStatus,
       rejectionReason: user.rejectionReason || '',
       canShareReferral: user.canShareReferral,
@@ -141,6 +143,8 @@ function rehydrateMissingUsersFromVaults(users: UserRecord[]): boolean {
           profileViewsCount: typeof identity.profileViewsCount === 'number' ? identity.profileViewsCount : 0,
           profileViewers: [],
           paymentScreenshot: payments.paymentScreenshot || '',
+          utrNumber: payments.utrNumber || undefined,
+          paymentSubmittedAt: payments.paymentSubmittedAt || undefined,
           verificationStatus: payments.verificationStatus || 'pending',
           rejectionReason: payments.rejectionReason || undefined,
           canShareReferral: Boolean(payments.canShareReferral),
@@ -229,6 +233,8 @@ interface UserRecord {
   profileViewsCount?: number;
   profileViewers?: ProfileViewRecord[];
   paymentScreenshot?: string;
+  utrNumber?: string;
+  paymentSubmittedAt?: string;
   verificationStatus: 'pending' | 'approved' | 'rejected';
   rejectionReason?: string;
   canShareReferral: boolean;
@@ -869,6 +875,7 @@ async function startServer() {
         personalQrLink,
         avatarFrame,
         paymentScreenshot,
+        utrNumber,
         username,
       } = req.body;
 
@@ -1031,6 +1038,8 @@ async function startServer() {
           },
         ],
         paymentScreenshot,
+        utrNumber: utrNumber ? String(utrNumber).trim().toUpperCase() : undefined,
+        paymentSubmittedAt: paymentScreenshot || utrNumber ? new Date().toISOString() : undefined,
         verificationStatus: 'pending',
         canShareReferral: false,
         registrationDate: new Date().toISOString(),
@@ -1104,6 +1113,7 @@ async function startServer() {
         profilePic,
         avatarFrame,
         paymentScreenshot,
+        utrNumber,
       } = req.body;
 
       const resolvedSponsorInput = sponsorId || sponsorMemberId;
@@ -1161,6 +1171,8 @@ async function startServer() {
         profileViewers: [],
         activeDevices: [],
         paymentScreenshot: paymentScreenshot || '',
+        utrNumber: utrNumber ? String(utrNumber).trim().toUpperCase() : undefined,
+        paymentSubmittedAt: paymentScreenshot || utrNumber ? new Date().toISOString() : undefined,
         verificationStatus: 'pending',
         canShareReferral: false,
         registrationDate: new Date().toISOString(),
@@ -1690,6 +1702,152 @@ async function startServer() {
       res.json({ success: true, message: 'प्रोफ़ाइल सफलतापूर्वक अपडेट हो गई!', user: sanitizeUser(user) });
     } catch (err: any) {
       res.status(500).json({ success: false, message: 'प्रोफ़ाइल अपडेट त्रुटि: ' + err.message });
+    }
+  });
+
+  // ==================== SUBMIT PAYMENT UTR & PROOF (DIRECT TO ADMIN PENDING) ====================
+  app.post('/api/user/submit-payment-utr', (req: Request, res: Response) => {
+    try {
+      const { memberId, utrNumber, paymentScreenshot } = req.body || {};
+      if (!memberId) {
+        return res.status(400).json({ success: false, message: 'मेंबर आईडी आवश्यक है।' });
+      }
+      const cleanUtr = String(utrNumber || '').trim().toUpperCase().replace(/\s+/g, '');
+      if (cleanUtr.length < 6 || !/^[A-Z0-9_-]{6,40}$/.test(cleanUtr)) {
+        return res.status(400).json({
+          success: false,
+          message: 'कृपया कम से कम 6 अक्षरों/अंकों का मान्य UTR या ट्रांजैक्शन आईडी दर्ज करें।',
+        });
+      }
+      if (!paymentScreenshot || typeof paymentScreenshot !== 'string' || !paymentScreenshot.startsWith('data:image/')) {
+        return res.status(400).json({
+          success: false,
+          message: 'पेमेंट प्रूफ स्क्रीनशॉट अपलोड करना अनिवार्य है।',
+        });
+      }
+
+      const db = readDb();
+      const userIndex = db.users.findIndex((u) => u.memberId.toUpperCase() === String(memberId).trim().toUpperCase());
+      if (userIndex === -1) {
+        return res.status(404).json({ success: false, message: 'यूजर सर्वर पर नहीं मिला।' });
+      }
+
+      const user = db.users[userIndex];
+      const prevUtr = user.utrNumber || 'None';
+      const nowIso = new Date().toISOString();
+
+      user.utrNumber = cleanUtr;
+      user.paymentScreenshot = paymentScreenshot;
+      user.paymentSubmittedAt = nowIso;
+      user.verificationStatus = 'pending';
+      user.canShareReferral = false;
+      user.rejectionReason = undefined;
+      user.editHistory = user.editHistory || [];
+      user.editHistory.push({
+        timestamp: nowIso,
+        field: 'paymentUtrSubmission',
+        oldValue: prevUtr,
+        newValue: `${cleanUtr} (Screenshot Attached)`,
+      });
+
+      db.users[userIndex] = user;
+      db.messages.push({
+        id: `msg-${Date.now()}`,
+        memberId: user.memberId,
+        sender: 'admin',
+        text: `✅ आपका पेमेंट UTR (${cleanUtr}) और पेमेंट प्रूफ स्क्रीनशॉट सफलतापूर्वक प्राप्त हो गया है और सीधे एडमिन Pending Verification लिस्ट में भेज दिया गया है।`,
+        timestamp: nowIso,
+        read: false,
+      });
+
+      appendAuditLog(db, {
+        eventType: 'verification',
+        status: 'pending',
+        memberId: user.memberId,
+        memberName: user.name,
+        email: user.email,
+        phone: user.phone,
+        reason: `यूजर ने Payment UTR (${cleanUtr}) व प्रूफ स्क्रीनशॉट एडमिन Pending में सबमिट किया`,
+        source: 'server',
+      });
+
+      writeDb(db);
+      writeSeparatedMemberVaults(user);
+
+      res.json({
+        success: true,
+        message: 'आपका पेमेंट UTR और स्क्रीनशॉट सीधे एडमिन के Pending Registrations में भेज दिया गया है!',
+        user: sanitizeUser(user),
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: 'UTR सबमिट करने में त्रुटि: ' + err.message });
+    }
+  });
+
+  // ==================== SECURE REGISTRATION AUTO-SAVE DRAFT VAULT ====================
+  // Never persists raw password or securityAnswer in draft vault.
+  app.post('/api/auth/register-draft', (req: Request, res: Response) => {
+    try {
+      const {
+        draftId,
+        sponsorId,
+        name,
+        email,
+        phone,
+        paymentAddress,
+        accountHolderType,
+        planId,
+        utrNumber,
+        securityQuestion,
+        avatarFrame,
+        updatedAt,
+      } = req.body || {};
+
+      const cleanDraftId = String(draftId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+      if (!cleanDraftId) {
+        return res.status(400).json({ success: false, message: 'Invalid draft ID' });
+      }
+      const draftsDir = path.resolve(VAULTS_ROOT, '_drafts');
+      if (!fs.existsSync(draftsDir)) {
+        fs.mkdirSync(draftsDir, { recursive: true });
+      }
+      const filePath = path.resolve(draftsDir, `${cleanDraftId}.json`);
+      if (!filePath.startsWith(draftsDir + path.sep)) {
+        return res.status(400).json({ success: false, message: 'Invalid path' });
+      }
+      const safeDraft = {
+        draftId: cleanDraftId,
+        sponsorId: String(sponsorId || '').trim().toUpperCase(),
+        name: String(name || '').trim(),
+        email: String(email || '').trim().toLowerCase(),
+        phone: String(phone || '').trim(),
+        paymentAddress: String(paymentAddress || '').trim(),
+        accountHolderType: accountHolderType === 'parent' ? 'parent' : 'self',
+        planId: String(planId || ''),
+        utrNumber: String(utrNumber || '').trim().toUpperCase(),
+        securityQuestion: String(securityQuestion || ''),
+        avatarFrame: String(avatarFrame || 'rainbow_vortex'),
+        updatedAt: updatedAt || new Date().toISOString(),
+      };
+      fs.writeFileSync(filePath, JSON.stringify(safeDraft, null, 2), 'utf-8');
+      res.json({ success: true, savedAt: safeDraft.updatedAt });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message });
+    }
+  });
+
+  app.delete('/api/auth/register-draft/:draftId', (req: Request, res: Response) => {
+    try {
+      const cleanDraftId = String(req.params.draftId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+      if (!cleanDraftId) return res.json({ success: true });
+      const draftsDir = path.resolve(VAULTS_ROOT, '_drafts');
+      const filePath = path.resolve(draftsDir, `${cleanDraftId}.json`);
+      if (filePath.startsWith(draftsDir + path.sep) && fs.existsSync(filePath)) {
+        fs.unlinkSync(filePath);
+      }
+      res.json({ success: true });
+    } catch {
+      res.json({ success: true });
     }
   });
 
@@ -2661,6 +2819,16 @@ async function startServer() {
             // Non-destructive enrichment: fill missing fields or verification status (preserve rejected & reason)
             if (!existing.profilePic && inc.profilePic) existing.profilePic = inc.profilePic;
             if (!existing.paymentScreenshot && inc.paymentScreenshot) existing.paymentScreenshot = inc.paymentScreenshot;
+            if (inc.utrNumber && (!existing.utrNumber || (inc.paymentSubmittedAt && (!existing.paymentSubmittedAt || inc.paymentSubmittedAt > existing.paymentSubmittedAt)))) {
+              existing.utrNumber = inc.utrNumber;
+              if (inc.paymentScreenshot) existing.paymentScreenshot = inc.paymentScreenshot;
+              if (inc.paymentSubmittedAt) existing.paymentSubmittedAt = inc.paymentSubmittedAt;
+              if (existing.verificationStatus === 'rejected') {
+                existing.verificationStatus = 'pending';
+                existing.canShareReferral = false;
+                existing.rejectionReason = undefined;
+              }
+            }
             if (!existing.bio && inc.bio) existing.bio = inc.bio;
             if (existing.verificationStatus === 'pending' && (inc.verificationStatus === 'approved' || inc.verificationStatus === 'rejected')) {
               existing.verificationStatus = inc.verificationStatus;

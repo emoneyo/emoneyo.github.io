@@ -80,6 +80,8 @@ export interface User {
   profileViewsCount?: number;
   profileViewers?: ProfileViewRecord[];
   paymentScreenshot?: string;
+  utrNumber?: string;
+  paymentSubmittedAt?: string;
   verificationStatus: 'pending' | 'approved' | 'rejected';
   rejectionReason?: string;
   canShareReferral: boolean;

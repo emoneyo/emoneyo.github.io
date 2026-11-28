@@ -48,6 +48,8 @@ import {
   UserPlus,
   Heart,
   Shield,
+  Upload,
+  Receipt,
 } from 'lucide-react';
 import { User, ReferralMember, ChatMessage, DeviceSession, AvatarFrameType } from '../types';
 import { AvatarCropper } from './AvatarCropper';
@@ -55,6 +57,7 @@ import { EmoLogo, EmoneyOSpan } from './EmoLogo';
 import { LiveAvatarFrame, ALL_AVATAR_FRAMES } from './LiveAvatarFrame';
 import { IoisSocialHub } from './IoisSocialHub';
 import { api } from '../services/api';
+import { readFileAsCompressedDataUrl } from '../utils/imageCompress';
 
 interface UserDashboardProps {
   user: User;
@@ -148,6 +151,15 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
   const [isSavingProfile, setIsSavingProfile] = useState<boolean>(false);
   const [profileSuccessMsg, setProfileSuccessMsg] = useState<string>('');
   const [profileErrorMsg, setProfileErrorMsg] = useState<string>('');
+
+  // Submit Payment UTR & Proof Modal State
+  const [showUtrModal, setShowUtrModal] = useState<boolean>(false);
+  const [utrInput, setUtrInput] = useState<string>(user.utrNumber || '');
+  const [utrScreenshot, setUtrScreenshot] = useState<string>(user.paymentScreenshot || '');
+  const [isSubmittingUtr, setIsSubmittingUtr] = useState<boolean>(false);
+  const [utrError, setUtrError] = useState<string>('');
+  const [utrSuccessMsg, setUtrSuccessMsg] = useState<string>('');
+  const utrScreenshotInputRef = useRef<HTMLInputElement | null>(null);
 
   // IOIS CHAT & HELP Live Notifications
   const [socialNotifs, setSocialNotifs] = useState<{
@@ -458,6 +470,77 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     }
   };
 
+  // Open Submit Payment UTR Modal cleanly
+  const openSubmitUtrModal = () => {
+    setUtrInput(user.utrNumber || '');
+    setUtrScreenshot(user.paymentScreenshot || '');
+    setUtrError('');
+    setUtrSuccessMsg('');
+    setShowUtrModal(true);
+  };
+
+  const handleUtrScreenshotFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 12 * 1024 * 1024) {
+      setUtrError('फ़ाइल का आकार 12MB से कम होना चाहिए।');
+      return;
+    }
+    try {
+      setUtrError('');
+      const compressed = await readFileAsCompressedDataUrl(file, {
+        maxDim: 1100,
+        quality: 0.78,
+        maxChars: 280000,
+      });
+      setUtrScreenshot(compressed);
+    } catch {
+      setUtrError('स्क्रीनशॉट पढ़ने में समस्या आई। कृपया दूसरी छवि चुनें।');
+    }
+    e.target.value = '';
+  };
+
+  const handleSubmitUtr = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setUtrError('');
+    setUtrSuccessMsg('');
+
+    const cleanUtr = utrInput.trim().toUpperCase().replace(/\s+/g, '');
+    if (cleanUtr.length < 6 || !/^[A-Z0-9_-]{6,40}$/.test(cleanUtr)) {
+      setUtrError('कृपया कम से कम 6 अक्षरों/अंकों का मान्य UTR या ट्रांजैक्शन आईडी दर्ज करें।');
+      return;
+    }
+    if (!utrScreenshot || !utrScreenshot.startsWith('data:image/')) {
+      setUtrError('कृपया पेमेंट प्रूफ स्क्रीनशॉट अपलोड करें।');
+      return;
+    }
+
+    setIsSubmittingUtr(true);
+    try {
+      const res = await api.submitPaymentUtr({
+        memberId: user.memberId,
+        utrNumber: cleanUtr,
+        paymentScreenshot: utrScreenshot,
+      });
+      if (res?.success && res.user) {
+        onUpdateUser(res.user);
+        setUtrSuccessMsg(
+          res.message || 'आपका पेमेंट UTR और स्क्रीनशॉट सीधे एडमिन के Pending Registrations में भेज दिया गया है!'
+        );
+        setTimeout(() => {
+          setShowUtrModal(false);
+          setUtrSuccessMsg('');
+        }, 1600);
+      } else {
+        setUtrError(res?.message || 'UTR सबमिट करने में समस्या आई। कृपया पुनः प्रयास करें।');
+      }
+    } catch {
+      setUtrError('नेटवर्क त्रुटि: कृपया पुनः प्रयास करें।');
+    } finally {
+      setIsSubmittingUtr(false);
+    }
+  };
+
   const totalIoisNotifications =
     socialNotifs.totalUnreadDms + socialNotifs.totalUnreadGroups + socialNotifs.pendingFriendRequests;
 
@@ -599,13 +682,23 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                 {user.rejectionReason || 'पेमेंट सत्यापन में विसंगति या अधूरा स्क्रीनशॉट।'}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setActiveTab('chat')}
-              className="px-3.5 py-2 bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs rounded-xl shrink-0 transition-all active:scale-95"
-            >
-              📩 Admin Support Chat पर बात करें
-            </button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={openSubmitUtrModal}
+                className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-black text-xs rounded-xl shrink-0 transition-all active:scale-95 flex items-center gap-1.5 shadow-sm"
+              >
+                <Receipt className="w-3.5 h-3.5 text-amber-300" />
+                <span>Submit Payment UTR</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('chat')}
+                className="px-3.5 py-2 bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs rounded-xl shrink-0 transition-all active:scale-95"
+              >
+                📩 Admin Support Chat पर बात करें
+              </button>
+            </div>
           </div>
         )}
 
@@ -636,7 +729,15 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={openSubmitUtrModal}
+              className="px-3.5 py-2.5 bg-blue-700 hover:bg-blue-800 text-white font-black text-xs rounded-xl shadow-md transition-all active:scale-95 flex items-center gap-1.5"
+            >
+              <Receipt className="w-4 h-4 text-amber-300 shrink-0" />
+              <span>Submit Payment UTR</span>
+            </button>
             {onOpenSponsorJoin && (
               <button
                 onClick={onOpenSponsorJoin}
@@ -928,22 +1029,33 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
         </div>
       </div>
 
-      {/* Verification Notice Banner */}
+      {/* Quick Tile Extension notice & Verification Banner */}
       {!user.canShareReferral && (
-        <div className="mt-4 bg-amber-50 border border-amber-300 rounded-2xl p-4 text-left flex items-start gap-3 shadow-xs">
-          <Clock className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-          <div>
-            <p className="text-xs font-bold text-amber-900">
-              पेमेंट सत्यापन प्रक्रियाधीन (Verification Under Process)
-            </p>
-            <p className="text-xs text-amber-800 mt-0.5 leading-relaxed">
-              एडमिन द्वारा आपके पेमेंट स्क्रीनशॉट की जांच की जा रही है।{' '}
-              <strong className="text-amber-950">
-                एडमिन द्वारा वेरीफाई व अप्रूव होने के बाद ही आपका रेफरल लिंक एक्टिवेट होगा
-              </strong>{' '}
-              और आप डाउनलाइन कमीशन प्राप्त कर सकेंगे।
-            </p>
+        <div className="mt-4 bg-amber-50 border border-amber-300 rounded-2xl p-4 text-left flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+          <div className="flex items-start gap-3">
+            <Clock className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="text-xs font-bold text-amber-900">
+                पेमेंट सत्यापन प्रक्रियाधीन (Verification Under Process)
+                {user.utrNumber ? ` • UTR: ${user.utrNumber}` : ''}
+              </p>
+              <p className="text-xs text-amber-800 mt-0.5 leading-relaxed">
+                एडमिन द्वारा आपके पेमेंट स्क्रीनशॉट व UTR की जांच की जा रही है।{' '}
+                <strong className="text-amber-950">
+                  एडमिन द्वारा वेरीफाई व अप्रूव होने के बाद ही आपका रेफरल लिंक एक्टिवेट होगा
+                </strong>{' '}
+                और आप डाउनलाइन कमीशन प्राप्त कर सकेंगे।
+              </p>
+            </div>
           </div>
+          <button
+            type="button"
+            onClick={openSubmitUtrModal}
+            className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-black text-xs rounded-xl shadow-sm transition-all active:scale-95 flex items-center gap-1.5 shrink-0 self-start sm:self-center"
+          >
+            <Receipt className="w-3.5 h-3.5 text-amber-300" />
+            <span>Submit Payment UTR</span>
+          </button>
         </div>
       )}
 
@@ -1995,6 +2107,155 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
           }}
           onCancel={() => setShowAvatarCropper(false)}
         />
+      )}
+
+      {/* ==================== SUBMIT PAYMENT UTR & PROOF MODAL ==================== */}
+      {showUtrModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-950/85 backdrop-blur-xs overflow-y-auto">
+          <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full my-auto overflow-hidden flex flex-col border border-slate-200 max-h-[92vh] animate-in zoom-in-95 duration-200">
+            <div className="bg-gradient-to-r from-blue-700 via-indigo-700 to-slate-900 px-5 py-4 text-white flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-amber-400 text-slate-950 flex items-center justify-center shrink-0">
+                  <Receipt className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-black text-sm sm:text-base leading-tight">
+                    Submit Payment UTR & Proof
+                  </h3>
+                  <p className="text-[11px] text-blue-100">
+                    सीधे एडमिन Pending Registrations में भेजें
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowUtrModal(false)}
+                className="p-1.5 rounded-full hover:bg-white/20 text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitUtr} className="p-4 sm:p-5 overflow-y-auto space-y-4">
+              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3 text-xs space-y-1">
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-500 font-bold">मेंबर आईडी:</span>
+                  <span className="font-mono font-black text-blue-700">{user.memberId}</span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-500 font-bold">प्लान व राशि:</span>
+                  <span className="font-black text-slate-900">
+                    {user.planName} (₹{user.planAmount})
+                  </span>
+                </div>
+                {user.utrNumber && (
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500 font-bold">पिछला UTR:</span>
+                    <span className="font-mono font-bold text-indigo-700">{user.utrNumber}</span>
+                  </div>
+                )}
+              </div>
+
+              {utrError && (
+                <div className="p-3 bg-rose-50 border border-rose-300 rounded-2xl text-rose-700 text-xs font-bold flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <span>{utrError}</span>
+                </div>
+              )}
+
+              {utrSuccessMsg && (
+                <div className="p-3 bg-emerald-50 border border-emerald-300 rounded-2xl text-emerald-800 text-xs font-bold flex items-start gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  <span>{utrSuccessMsg}</span>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-extrabold text-slate-800 mb-1">
+                  UTR / ट्रांजैक्शन आईडी (Transaction Reference Number) *
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="उदा. 412589632145 या T250112..."
+                  value={utrInput}
+                  onChange={(e) => setUtrInput(e.target.value.toUpperCase())}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-mono text-xs sm:text-sm font-black text-slate-900 uppercase focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
+                />
+                <p className="text-[10px] text-slate-500 mt-1">
+                  PhonePe, Google Pay, Paytm या बैंक ऐप से प्राप्त 12-अंकीय UTR / Ref No. दर्ज करें।
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-extrabold text-slate-800 mb-1.5">
+                  पेमेंट प्रूफ स्क्रीनशॉट अपलोड करें (Payment Proof Screenshot) *
+                </label>
+                <div
+                  onClick={() => utrScreenshotInputRef.current?.click()}
+                  className={`border-2 border-dashed rounded-2xl p-4 text-center cursor-pointer transition-all ${
+                    utrScreenshot
+                      ? 'border-emerald-400 bg-emerald-50/70'
+                      : 'border-slate-300 hover:border-blue-500 bg-slate-50'
+                  }`}
+                >
+                  {utrScreenshot ? (
+                    <div className="flex items-center justify-center gap-3">
+                      <img
+                        src={utrScreenshot}
+                        alt="UTR Payment Proof"
+                        className="h-20 w-20 object-cover rounded-xl border border-slate-300 shadow-xs"
+                      />
+                      <div className="text-left">
+                        <p className="text-xs font-black text-emerald-700 flex items-center gap-1">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                          प्रूफ स्क्रीनशॉट संलग्न हो गया!
+                        </p>
+                        <p className="text-[11px] text-slate-600 mt-0.5">
+                          बदलने के लिए यहाँ क्लिक करें
+                        </p>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex flex-col items-center justify-center py-2">
+                      <Upload className="w-7 h-7 text-blue-600 mb-1.5" />
+                      <p className="text-xs font-bold text-slate-800">
+                        पेमेंट स्क्रीनशॉट अपलोड करें
+                      </p>
+                      <p className="text-[10px] text-slate-500 mt-0.5">
+                        JPG, PNG • सीधे एडमिन Pending वेरिफिकेशन हेतु
+                      </p>
+                    </div>
+                  )}
+                  <input
+                    ref={utrScreenshotInputRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={handleUtrScreenshotFile}
+                  />
+                </div>
+              </div>
+
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowUtrModal(false)}
+                  className="flex-1 py-2.5 border border-slate-300 text-slate-700 font-bold text-xs rounded-xl"
+                >
+                  रद्द करें
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmittingUtr}
+                  className="flex-1 py-2.5 bg-gradient-to-r from-blue-600 to-indigo-700 hover:from-blue-700 hover:to-indigo-800 text-white font-black text-xs rounded-xl shadow-md transition-all active:scale-95 disabled:opacity-50"
+                >
+                  {isSubmittingUtr ? 'सबमिट हो रहा है...' : 'Admin Pending में भेजें'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </div>
   );

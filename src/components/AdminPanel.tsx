@@ -49,7 +49,6 @@ import {
   History,
   Laptop,
 } from 'lucide-react';
-import { onAuthStateChanged } from 'firebase/auth';
 import {
   User,
   SystemSettings,
@@ -67,13 +66,6 @@ import {
 import { EmoLogo, EmoneyOSpan } from './EmoLogo';
 import { LiveAvatarFrame, ALL_AVATAR_FRAMES } from './LiveAvatarFrame';
 import { api } from '../services/api';
-import { auth, connectGoogleSheets, getSheetsAccessToken } from '../firebase';
-import {
-  syncAllMembersToGoogleSheet,
-  readGoogleSheetRows,
-  upsertSingleMemberInGoogleSheet,
-  SheetRowView,
-} from '../services/googleSheets';
 import { readFileAsCompressedDataUrl } from '../utils/imageCompress';
 
 interface AdminPanelProps {
@@ -125,15 +117,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [auditSearch, setAuditSearch] = useState<string>('');
   const [isLoadingAuditLogs, setIsLoadingAuditLogs] = useState<boolean>(false);
 
-  // Google Sheets Live Integration State (OAuth access token stays strictly in memory)
-  const [sheetsToken, setSheetsToken] = useState<string | null>(() => getSheetsAccessToken());
-  const [sheetRows, setSheetRows] = useState<SheetRowView[]>([]);
-  const [sheetTabName, setSheetTabName] = useState<string>('Members');
-  const [sheetUrl, setSheetUrl] = useState<string>('');
-  const [isSyncingSheets, setIsSyncingSheets] = useState<boolean>(false);
+  // Built-in Live Sheet Filter & Export Message
+  const [sheetStatusFilter, setSheetStatusFilter] = useState<'all' | 'pending' | 'approved' | 'rejected'>('all');
   const [sheetsMsg, setSheetsMsg] = useState<string>('');
-  const [sheetsErr, setSheetsErr] = useState<string>('');
-  const [confirmSheetOverwriteOpen, setConfirmSheetOverwriteOpen] = useState<boolean>(false);
 
   // 7-Photo Home Popup Slider CMS helpers
   const sliderFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -365,93 +351,59 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  const handleRefreshSheetRows = async (tokenOverride?: string, sheetIdOverride?: string) => {
-    const token = tokenOverride || sheetsToken || getSheetsAccessToken();
-    const sheetId = sheetIdOverride || settingsForm.googleSheetId || systemSettings.googleSheetId;
-    if (!token || !sheetId) return;
-    setIsSyncingSheets(true);
-    setSheetsErr('');
-    try {
-      const res = await readGoogleSheetRows(token, sheetId);
-      setSheetRows(res.rows);
-      setSheetTabName(res.tabName);
-      setSheetUrl(res.spreadsheetUrl);
-    } catch (err: any) {
-      setSheetsErr(`Sheet डेटा पढ़ने में त्रुटि: ${err?.message || 'कृपया पुनः कनेक्ट करें'}`);
-    } finally {
-      setIsSyncingSheets(false);
-    }
-  };
-
-  const handleConnectGoogleSheets = async () => {
-    setSheetsErr('');
-    setSheetsMsg('');
-    setIsSyncingSheets(true);
-    try {
-      const { accessToken } = await connectGoogleSheets();
-      setSheetsToken(accessToken);
-      const existingSheetId = settingsForm.googleSheetId || systemSettings.googleSheetId;
-      if (existingSheetId) {
-        await handleRefreshSheetRows(accessToken, existingSheetId);
-        setSheetsMsg('✅ Google Sheets सुरक्षित रूप से कनेक्ट हो गया!');
-      } else {
-        setSheetsMsg('✅ Google Sheets कनेक्ट हो गया! अब "Auto-Generate & Sync Google Sheet" पर क्लिक करें।');
-      }
-    } catch (err: any) {
-      setSheetsErr(
-        err?.message?.includes('popup-closed-by-user')
-          ? 'Google साइन-इन पॉपअप बंद हो गया। कृपया पुनः प्रयास करें।'
-          : `Google Sheets कनेक्शन त्रुटि: ${err?.message || 'कृपया पुनः प्रयास करें'}`
-      );
-    } finally {
-      setIsSyncingSheets(false);
-    }
-  };
-
-  const handleExecuteSheetSync = async () => {
-    const token = sheetsToken || getSheetsAccessToken();
-    if (!token) {
-      setConfirmSheetOverwriteOpen(false);
-      await handleConnectGoogleSheets();
-      return;
-    }
-    setConfirmSheetOverwriteOpen(false);
-    setIsSyncingSheets(true);
-    setSheetsErr('');
-    setSheetsMsg('');
-    try {
-      const existingSheetId = settingsForm.googleSheetId || systemSettings.googleSheetId;
-      const result = await syncAllMembersToGoogleSheet(token, users, existingSheetId);
-      setSheetUrl(result.spreadsheetUrl);
-      setSheetTabName(result.tabName);
-
-      const updatedSettings: SystemSettings = {
-        ...settingsForm,
-        googleSheetId: result.spreadsheetId,
-        googleSheetTitle: result.spreadsheetTitle,
-        googleSheetUpdatedAt: result.updatedAt,
-      };
-      setSettingsForm(updatedSettings);
-      const saveRes = await api.updateSettings({
-        googleSheetId: result.spreadsheetId,
-        googleSheetTitle: result.spreadsheetTitle,
-        googleSheetUpdatedAt: result.updatedAt,
-      });
-      if (saveRes?.settings) {
-        onUpdateSettings(saveRes.settings);
-      } else {
-        onUpdateSettings(updatedSettings);
-      }
-
-      await handleRefreshSheetRows(token, result.spreadsheetId);
-      setSheetsMsg(
-        `✅ Google Sheet सफलतापूर्वक सिंक हुई! कुल ${result.rowsCount} सदस्य "${result.spreadsheetTitle}" में अपडेट किए गए।`
-      );
-    } catch (err: any) {
-      setSheetsErr(`Google Sheet सिंक विफल: ${err?.message || 'कृपया पुनः Google साइन-इन करें'}`);
-    } finally {
-      setIsSyncingSheets(false);
-    }
+  const handleDownloadMembersCsv = () => {
+    const headers = [
+      'Row',
+      'Member ID',
+      'Username',
+      'Name',
+      'Phone',
+      'Email',
+      'Sponsor ID',
+      'Sponsor Name',
+      'Plan',
+      'Amount (INR)',
+      'UPI / Payment Address',
+      'UTR / Transaction ID',
+      'Verification Status',
+      'Rejection Reason',
+      'Registration Date',
+      'Device',
+    ];
+    const escapeCsv = (val: any) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+    const csvRows = [
+      headers.map(escapeCsv).join(','),
+      ...users.map((u, idx) =>
+        [
+          idx + 1,
+          u.memberId,
+          u.username ? `@${u.username}` : '',
+          u.name,
+          u.phone,
+          u.email,
+          u.sponsorId,
+          u.sponsorName,
+          u.planName,
+          u.planAmount,
+          u.paymentAddress,
+          u.utrNumber || '',
+          u.verificationStatus,
+          u.rejectionReason || '',
+          u.registrationDate,
+          u.activeDevices?.[0]?.deviceName || 'Web Browser',
+        ]
+          .map(escapeCsv)
+          .join(',')
+      ),
+    ];
+    const blob = new Blob(['\uFEFF' + csvRows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `emoneyo-live-members-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setSheetsMsg(`✅ कुल ${users.length} सदस्यों की लाइव Excel/CSV शीट डाउनलोड हो गई!`);
   };
 
   useEffect(() => {
@@ -460,9 +412,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       fetchAuditLogsData(true);
       const interval = setInterval(() => {
         fetchAllMessages();
-        if (adminActiveTab === 'users') {
-          fetchAdminUsers(true);
-        } else if (adminActiveTab === 'sheets') {
+        if (adminActiveTab === 'users' || adminActiveTab === 'sheets') {
           fetchAdminUsers(true);
         } else if (adminActiveTab === 'iois_monitor') {
           fetchIoisMonitorData();
@@ -473,14 +423,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       return () => clearInterval(interval);
     }
   }, [isOpen, isAuthenticated, selectedChatUser, adminActiveTab]);
-
-  // Keep Google Sheets in-memory token synchronized with Firebase auth session
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, () => {
-      setSheetsToken(getSheetsAccessToken());
-    });
-    return () => unsub();
-  }, []);
 
   // Download full platform JSON backup
   const handleDownloadJsonBackup = () => {
@@ -608,27 +550,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         if (selectedUserAudit && selectedUserAudit.user.memberId === memberId) {
           setSelectedUserAudit((prev) => (prev ? { ...prev, user: data.user } : null));
         }
-        // Live update in-app Google Sheet row view & remote Google Sheet
-        const token = sheetsToken || getSheetsAccessToken();
-        const activeSheetId = settingsForm.googleSheetId || systemSettings.googleSheetId;
-        if (token && activeSheetId) {
-          upsertSingleMemberInGoogleSheet(token, activeSheetId, data.user).then(() => {
-            if (adminActiveTab === 'sheets') {
-              handleRefreshSheetRows(token, activeSheetId);
-            }
-          }).catch(() => {});
-        }
-        setSheetRows((prev) =>
-          prev.map((r) =>
-            r.memberId.toUpperCase() === memberId.toUpperCase()
-              ? {
-                  ...r,
-                  verificationStatus: data.user.verificationStatus,
-                  rejectionReason: data.user.rejectionReason || '',
-                }
-              : r
-          )
-        );
         fetchAuditLogsData(true);
         setRejectingUser(null);
         setRejectReason('');
@@ -780,7 +701,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       u.name.toLowerCase().includes(q) ||
       u.phone.includes(q) ||
       u.email.toLowerCase().includes(q) ||
-      u.sponsorId.toLowerCase().includes(q);
+      u.sponsorId.toLowerCase().includes(q) ||
+      (u.utrNumber || '').toLowerCase().includes(q);
     return matchesStatus && matchesSearch;
   });
   if (!isOpen) return null;
@@ -881,11 +803,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <button
                   onClick={() => {
                     setAdminActiveTab('sheets');
-                    const token = sheetsToken || getSheetsAccessToken();
-                    const sId = settingsForm.googleSheetId || systemSettings.googleSheetId;
-                    if (token && sId) {
-                      handleRefreshSheetRows(token, sId);
-                    }
+                    fetchAdminUsers(true);
                   }}
                   className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition-all ${
                     adminActiveTab === 'sheets'
@@ -894,7 +812,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   }`}
                 >
                   <FileSpreadsheet className="w-3.5 h-3.5" />
-                  <span>Google Sheets</span>
+                  <span>लाइव मेंबर शीट ({users.length})</span>
                 </button>
                 <button
                   onClick={() => {
@@ -959,7 +877,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   fetchAllMessages();
                   fetchAuditLogsData(true);
                   if (adminActiveTab === 'iois_monitor') fetchIoisMonitorData();
-                  if (adminActiveTab === 'sheets') handleRefreshSheetRows();
                 }}
                 title="रिफ्रेश"
                 className="p-1.5 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 text-slate-700 shrink-0"
@@ -978,7 +895,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       डेटा सुरक्षा व JSON बैकअप (Zero Delete Lock)
                     </span>
                     <span className="text-slate-300 ml-1.5 hidden sm:inline">
-                      • हर सदस्य का अलग सर्वर वॉल्ट व Google Sheets बैकअप सक्रिय
+                      • हर सदस्य का अलग सिक्योर सर्वर वॉल्ट व लाइव रजिस्ट्रेशन शीट सक्रिय
                     </span>
                   </div>
                 </div>
@@ -1153,18 +1070,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             </td>
 
                             <td className="py-2.5 px-3">
-                              {u.paymentScreenshot ? (
-                                <button
-                                  type="button"
-                                  onClick={() => setViewScreenshotUrl(u.paymentScreenshot!)}
-                                  className="flex items-center gap-1 text-[11px] font-bold text-blue-600 bg-blue-50 hover:bg-blue-100 px-2 py-1 rounded-lg border border-blue-200"
-                                >
-                                  <ImageIcon className="w-3 h-3" />
-                                  देखें
-                                </button>
-                              ) : (
-                                <span className="text-[10px] text-rose-500 font-bold">अनुपलब्ध</span>
-                              )}
+                              <div className="space-y-1">
+                                {u.utrNumber && (
+                                  <span className="inline-block font-mono text-[10px] font-black bg-indigo-50 text-indigo-800 border border-indigo-200 px-1.5 py-0.5 rounded">
+                                    UTR: {u.utrNumber}
+                                  </span>
+                                )}
+                                {u.paymentScreenshot ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => setViewScreenshotUrl(u.paymentScreenshot!)}
+                                    className="flex items-center gap-1 text-[11px] font-bold text-blue-600 bg-blue-50 hover:bg-blue-100 px-2 py-1 rounded-lg border border-blue-200"
+                                  >
+                                    <ImageIcon className="w-3 h-3" />
+                                    देखें
+                                  </button>
+                                ) : (
+                                  <span className="text-[10px] text-rose-500 font-bold block">अनुपलब्ध</span>
+                                )}
+                              </div>
                             </td>
 
                             <td className="py-2.5 px-3">
@@ -2634,86 +2558,52 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
             )}
 
-            {/* TAB 5: LIVE GOOGLE SHEETS INTEGRATION + INLINE APPROVE / REJECT */}
+            {/* TAB 5: BUILT-IN LIVE MEMBER SHEET (NO GOOGLE SIGN-IN REQUIRED) */}
             {adminActiveTab === 'sheets' && (
               <div className="flex-1 flex flex-col p-4 overflow-hidden bg-slate-50 space-y-3">
-                {/* Google Sheets Toolbar */}
                 <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-3 shrink-0">
                   <div className="space-y-0.5">
                     <div className="flex items-center gap-2">
                       <FileSpreadsheet className="w-5 h-5 text-emerald-600" />
                       <h3 className="font-black text-sm text-slate-900">
-                        लाइव Google Sheets रजिस्ट्रेशन मैनेजर
+                        ऑटोमेटेड लाइव रजिस्ट्रेशन शीट (Built-in Secure Sheet)
                       </h3>
-                      {(settingsForm.googleSheetId || systemSettings.googleSheetId) && (
-                        <span className="text-[10px] font-mono font-bold bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded-full border border-emerald-200">
-                          {sheetTabName} • {(settingsForm.googleSheetId || systemSettings.googleSheetId || '').slice(0, 14)}...
-                        </span>
-                      )}
+                      <span className="text-[10px] font-mono font-bold bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded-full border border-emerald-200">
+                        Auto-Synced • {users.length} Members
+                      </span>
                     </div>
                     <p className="text-[11px] text-slate-600">
-                      सभी रजिस्टर्ड सदस्यों का ऑटोमेटेड Google Sheet व्यू — आप यहीं से सीधे <strong>Approve ✅</strong> या <strong>Reject ❌</strong> कर सकते हैं।
+                      सभी रजिस्टर्ड सदस्यों, UTR नंबर व पेमेंट प्रूफ का लाइव शीट व्यू — बिना किसी बाहरी साइन-इन के यहीं से सीधे <strong>Approve ✅</strong> या <strong>Reject ❌</strong> करें।
                     </p>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    {!sheetsToken ? (
-                      <button
-                        type="button"
-                        onClick={handleConnectGoogleSheets}
-                        disabled={isSyncingSheets}
-                        className="inline-flex items-center gap-2.5 px-4 py-2 bg-white hover:bg-slate-50 text-[#1f1f1f] border border-[#747775] rounded-full font-semibold text-xs shadow-xs transition-all active:scale-95 disabled:opacity-50"
-                      >
-                        <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                          <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z" />
-                          <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z" />
-                          <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z" />
-                          <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z" />
-                        </svg>
-                        <span>{isSyncingSheets ? 'कनेक्ट हो रहा है...' : 'Sign in with Google (Sheets)'}</span>
-                      </button>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmSheetOverwriteOpen(true)}
-                          disabled={isSyncingSheets}
-                          className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs rounded-xl flex items-center gap-1.5 shadow-sm transition-all active:scale-95 disabled:opacity-50"
-                        >
-                          <FileSpreadsheet className="w-4 h-4" />
-                          <span>
-                            {isSyncingSheets
-                              ? 'Sheet अपडेट हो रही है...'
-                              : `Auto-Generate / Sync (${users.length} Users)`}
-                          </span>
-                        </button>
-                        {(settingsForm.googleSheetId || systemSettings.googleSheetId) && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => handleRefreshSheetRows()}
-                              disabled={isSyncingSheets}
-                              className="px-3 py-2 bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 font-bold text-xs rounded-xl flex items-center gap-1"
-                            >
-                              <RefreshCw className={`w-3.5 h-3.5 ${isSyncingSheets ? 'animate-spin' : ''}`} />
-                              <span>Sheet रीफ्रेश</span>
-                            </button>
-                            <a
-                              href={
-                                sheetUrl ||
-                                `https://docs.google.com/spreadsheets/d/${settingsForm.googleSheetId || systemSettings.googleSheetId}/edit`
-                              }
-                              target="_blank"
-                              rel="noreferrer"
-                              className="px-3 py-2 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 font-bold text-xs rounded-xl flex items-center gap-1"
-                            >
-                              <ExternalLink className="w-3.5 h-3.5" />
-                              <span>Google Sheets में खोलें</span>
-                            </a>
-                          </>
-                        )}
-                      </>
-                    )}
+                    <select
+                      value={sheetStatusFilter}
+                      onChange={(e) => setSheetStatusFilter(e.target.value as any)}
+                      className="px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-bold text-slate-800 focus:outline-hidden"
+                    >
+                      <option value="all">सभी ({users.length})</option>
+                      <option value="pending">Pending ({users.filter((u) => u.verificationStatus === 'pending').length})</option>
+                      <option value="approved">Approved ({users.filter((u) => u.verificationStatus === 'approved').length})</option>
+                      <option value="rejected">Rejected ({users.filter((u) => u.verificationStatus === 'rejected').length})</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => fetchAdminUsers()}
+                      className="px-3 py-2 bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 font-bold text-xs rounded-xl flex items-center gap-1"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>रीफ्रेश</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDownloadMembersCsv}
+                      className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs rounded-xl flex items-center gap-1.5 shadow-sm transition-all active:scale-95"
+                    >
+                      <Download className="w-4 h-4" />
+                      <span>Excel / CSV डाउनलोड ({users.length})</span>
+                    </button>
                   </div>
                 </div>
 
@@ -2722,46 +2612,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     {sheetsMsg}
                   </div>
                 )}
-                {sheetsErr && (
-                  <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-xl text-xs font-bold text-rose-800 shrink-0">
-                    {sheetsErr}
-                  </div>
-                )}
 
-                {/* Interactive Live Google Sheet Table View with Direct Approve / Reject Controls */}
                 <div className="flex-1 overflow-auto bg-white border border-slate-300 rounded-2xl shadow-xs">
                   {(() => {
-                    // Always merge live registered users with fetched Google Sheet rows so new registrations and live status updates NEVER go missing in Sheet view
-                    const sheetRowById = new Map<string, SheetRowView>();
-                    sheetRows.forEach((sr) => {
-                      if (sr.memberId) sheetRowById.set(sr.memberId.trim().toUpperCase(), sr);
-                    });
-
-                    const displayRows: SheetRowView[] = users.map((u, idx) => {
-                      const existingSheetRow = sheetRowById.get(u.memberId.trim().toUpperCase());
-                      return {
-                        rowNumber: existingSheetRow?.rowNumber || idx + 2,
-                        memberId: u.memberId,
-                        username: u.username ? `@${u.username}` : '',
-                        name: u.name,
-                        email: u.email,
-                        phone: u.phone,
-                        sponsorId: u.sponsorId,
-                        sponsorName: u.sponsorName,
-                        planName: u.planName,
-                        planAmount: String(u.planAmount),
-                        paymentAddress: u.paymentAddress,
-                        verificationStatus: u.verificationStatus,
-                        rejectionReason: u.rejectionReason || '',
-                        registrationDate: u.registrationDate,
-                        device: u.activeDevices?.[0]?.deviceName || existingSheetRow?.device || 'Web Browser',
-                      };
-                    });
-
-                    if (displayRows.length === 0) {
+                    const sheetUsers = users.filter(
+                      (u) => sheetStatusFilter === 'all' || u.verificationStatus === sheetStatusFilter
+                    );
+                    if (sheetUsers.length === 0) {
                       return (
                         <div className="py-12 text-center text-xs text-slate-500 font-bold">
-                          कोई रजिस्टर्ड सदस्य नहीं मिला।
+                          इस श्रेणी में कोई सदस्य नहीं मिला।
                         </div>
                       );
                     }
@@ -2777,42 +2637,60 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             <th className="py-2 px-2.5 border-r border-emerald-200">स्पॉन्सर</th>
                             <th className="py-2 px-2.5 border-r border-emerald-200">प्लान / राशि</th>
                             <th className="py-2 px-2.5 border-r border-emerald-200">UPI / पेमेंट पता</th>
+                            <th className="py-2 px-2.5 border-r border-emerald-200">UTR व प्रूफ</th>
                             <th className="py-2 px-2.5 border-r border-emerald-200">स्टेटस</th>
                             <th className="py-2 px-2.5 border-r border-emerald-200">रिजेक्शन कारण</th>
                             <th className="py-2 px-2.5 text-center">सीधे Approve / Reject</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-200 font-medium">
-                          {displayRows.map((row) => {
-                            const matchedUser = users.find(
-                              (u) => u.memberId.toUpperCase() === row.memberId.trim().toUpperCase()
-                            );
-                            const statusLower = (row.verificationStatus || 'pending').toLowerCase();
+                          {sheetUsers.map((u, idx) => {
+                            const statusLower = (u.verificationStatus || 'pending').toLowerCase();
                             return (
-                              <tr key={`${row.rowNumber}-${row.memberId}`} className="hover:bg-emerald-50/30">
+                              <tr key={u.memberId} className="hover:bg-emerald-50/30">
                                 <td className="py-2 px-2.5 border-r border-slate-200 text-center font-mono text-slate-400">
-                                  {row.rowNumber}
+                                  {idx + 1}
                                 </td>
                                 <td className="py-2 px-2.5 border-r border-slate-200 font-mono font-black text-blue-700 whitespace-nowrap">
-                                  {row.memberId}
+                                  {u.memberId}
                                 </td>
                                 <td className="py-2 px-2.5 border-r border-slate-200">
-                                  <p className="font-bold text-slate-900">{row.name}</p>
-                                  {row.username && <p className="text-[10px] text-indigo-600">{row.username}</p>}
+                                  <p className="font-bold text-slate-900">{u.name}</p>
+                                  {u.username && <p className="text-[10px] text-indigo-600">@{u.username}</p>}
                                 </td>
                                 <td className="py-2 px-2.5 border-r border-slate-200">
-                                  <p className="font-semibold text-slate-800">{row.phone}</p>
-                                  <p className="text-[10px] text-slate-500">{row.email}</p>
+                                  <p className="font-semibold text-slate-800">{u.phone}</p>
+                                  <p className="text-[10px] text-slate-500">{u.email}</p>
                                 </td>
                                 <td className="py-2 px-2.5 border-r border-slate-200 font-mono text-slate-700">
-                                  {row.sponsorId}
+                                  {u.sponsorId}
                                 </td>
                                 <td className="py-2 px-2.5 border-r border-slate-200">
-                                  <span className="font-black text-slate-900">₹{row.planAmount}</span>
-                                  <p className="text-[10px] text-slate-500 truncate max-w-[120px]">{row.planName}</p>
+                                  <span className="font-black text-slate-900">₹{u.planAmount}</span>
+                                  <p className="text-[10px] text-slate-500 truncate max-w-[120px]">{u.planName}</p>
                                 </td>
                                 <td className="py-2 px-2.5 border-r border-slate-200 font-mono text-slate-700">
-                                  {row.paymentAddress}
+                                  {u.paymentAddress}
+                                </td>
+                                <td className="py-2 px-2.5 border-r border-slate-200">
+                                  <div className="space-y-1">
+                                    {u.utrNumber ? (
+                                      <span className="inline-block font-mono text-[10px] font-black bg-indigo-50 text-indigo-800 border border-indigo-200 px-1.5 py-0.5 rounded">
+                                        {u.utrNumber}
+                                      </span>
+                                    ) : (
+                                      <span className="text-[10px] text-slate-400">—</span>
+                                    )}
+                                    {u.paymentScreenshot && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setViewScreenshotUrl(u.paymentScreenshot!)}
+                                        className="block text-[10px] font-bold text-blue-600 hover:underline"
+                                      >
+                                        📷 स्क्रीनशॉट देखें
+                                      </button>
+                                    )}
+                                  </div>
                                 </td>
                                 <td className="py-2 px-2.5 border-r border-slate-200">
                                   {statusLower === 'approved' ? (
@@ -2829,15 +2707,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                     </span>
                                   )}
                                 </td>
-                                <td className="py-2 px-2.5 border-r border-slate-200 text-rose-700 max-w-[160px] truncate" title={row.rejectionReason}>
-                                  {row.rejectionReason || '—'}
+                                <td className="py-2 px-2.5 border-r border-slate-200 text-rose-700 max-w-[160px] truncate" title={u.rejectionReason}>
+                                  {u.rejectionReason || '—'}
                                 </td>
                                 <td className="py-2 px-2.5 text-center whitespace-nowrap">
                                   <div className="flex items-center justify-center gap-1.5">
                                     {statusLower !== 'approved' && (
                                       <button
                                         type="button"
-                                        onClick={() => handleVerifyUser(row.memberId, 'approve')}
+                                        onClick={() => handleVerifyUser(u.memberId, 'approve')}
                                         className="px-2 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[10px] font-black inline-flex items-center gap-1 shadow-xs"
                                       >
                                         <Check className="w-3 h-3" />
@@ -2847,27 +2725,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                     {statusLower !== 'rejected' && (
                                       <button
                                         type="button"
-                                        onClick={() =>
-                                          setRejectingUser(
-                                            matchedUser ||
-                                              ({
-                                                memberId: row.memberId,
-                                                name: row.name,
-                                                email: row.email,
-                                                phone: row.phone,
-                                                paymentAddress: row.paymentAddress,
-                                                planId: 'normal_10',
-                                                planName: row.planName,
-                                                planAmount: Number(row.planAmount) || 10,
-                                                sponsorId: row.sponsorId,
-                                                sponsorName: row.sponsorName,
-                                                privacySettings: { hidePhone: false, hidePayment: false, hideEmail: false },
-                                                verificationStatus: 'pending',
-                                                canShareReferral: false,
-                                                registrationDate: row.registrationDate,
-                                              } as User)
-                                          )
-                                        }
+                                        onClick={() => setRejectingUser(u)}
                                         className="px-2 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-[10px] font-black inline-flex items-center gap-1 shadow-xs"
                                       >
                                         <X className="w-3 h-3" />
@@ -2876,7 +2734,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                     )}
                                     <button
                                       type="button"
-                                      onClick={() => handleOpen360Audit(row.memberId)}
+                                      onClick={() => handleOpen360Audit(u.memberId)}
                                       className="px-2 py-1 bg-slate-800 hover:bg-slate-900 text-white rounded-lg text-[10px] font-bold"
                                     >
                                       360°
@@ -3067,43 +2925,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         )}
       </div>
 
-      {/* CONFIRM GOOGLE SHEET CREATE / OVERWRITE MODAL (Workspace Integration Safeguard) */}
-      {confirmSheetOverwriteOpen && (
-        <div className="fixed inset-0 z-70 flex items-center justify-center p-3 bg-slate-950/85 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl p-5 max-w-md w-full space-y-3 border border-emerald-200 shadow-2xl">
-            <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
-                <FileSpreadsheet className="w-5 h-5" />
-              </div>
-              <h4 className="font-black text-sm text-slate-900">
-                Google Sheet सिंक / अपडेट की पुष्टि करें
-              </h4>
-            </div>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              {settingsForm.googleSheetId || systemSettings.googleSheetId
-                ? `क्या आप सभी ${users.length} सदस्यों का नवीनतम डेटा अपनी मौजूद Google Sheet (${settingsForm.googleSheetId || systemSettings.googleSheetId}) में अपडेट करना चाहते हैं?`
-                : `क्या आप सभी ${users.length} सदस्यों के लिए एक नई Google Sheet ("EmoneyO Registered Members Live Sheet") बनाना और सिंक करना चाहते हैं?`}
-            </p>
-            <div className="flex gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setConfirmSheetOverwriteOpen(false)}
-                className="flex-1 py-2 border border-slate-300 text-slate-700 text-xs font-bold rounded-xl"
-              >
-                रद्द करें
-              </button>
-              <button
-                type="button"
-                onClick={handleExecuteSheetSync}
-                className="flex-1 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black rounded-xl"
-              >
-                हाँ, Sheet सिंक करें
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* 360° USER AUDIT INSPECTOR MODAL */}
       {inspectModalOpen && selectedUserAudit && (
         <div className="fixed inset-0 z-60 flex items-center justify-center p-2 sm:p-4 bg-slate-950/80 backdrop-blur-xs">
@@ -3255,17 +3076,31 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 )}
               </div>
 
-              {/* Payment Screenshot if exists */}
-              {selectedUserAudit.user.paymentScreenshot && (
-                <div className="bg-slate-50 p-3.5 rounded-2xl border border-slate-200">
-                  <h4 className="text-[11px] font-black text-slate-700 uppercase mb-2">
-                    अपलोड किया गया पेमेंट स्क्रीनशॉट
-                  </h4>
-                  <img
-                    src={selectedUserAudit.user.paymentScreenshot}
-                    alt="Payment Screenshot"
-                    className="max-h-60 rounded-xl border border-slate-300 object-contain mx-auto"
-                  />
+              {/* Payment UTR & Screenshot if exists */}
+              {(selectedUserAudit.user.utrNumber || selectedUserAudit.user.paymentScreenshot) && (
+                <div className="bg-slate-50 p-3.5 rounded-2xl border border-slate-200 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="text-[11px] font-black text-slate-700 uppercase">
+                      अपलोड किया गया पेमेंट UTR व स्क्रीनशॉट
+                    </h4>
+                    {selectedUserAudit.user.utrNumber && (
+                      <span className="font-mono text-xs font-black bg-indigo-100 text-indigo-800 px-2.5 py-0.5 rounded-lg border border-indigo-200">
+                        UTR: {selectedUserAudit.user.utrNumber}
+                      </span>
+                    )}
+                  </div>
+                  {selectedUserAudit.user.paymentSubmittedAt && (
+                    <p className="text-[10px] text-slate-500">
+                      सबमिट समय: {new Date(selectedUserAudit.user.paymentSubmittedAt).toLocaleString('hi-IN')}
+                    </p>
+                  )}
+                  {selectedUserAudit.user.paymentScreenshot && (
+                    <img
+                      src={selectedUserAudit.user.paymentScreenshot}
+                      alt="Payment Screenshot"
+                      className="max-h-60 rounded-xl border border-slate-300 object-contain mx-auto"
+                    />
+                  )}
                 </div>
               )}
 

@@ -65,10 +65,16 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
   const [avatarFrame, setAvatarFrame] = useState<AvatarFrameType>('rainbow_vortex');
   const [personalQrLink, setPersonalQrLink] = useState<string>('');
 
-  // Payment screenshot upload
+  // Payment screenshot upload & UTR
   const [paymentScreenshot, setPaymentScreenshot] = useState<string>('');
   const [screenshotPreview, setScreenshotPreview] = useState<string>('');
+  const [utrNumber, setUtrNumber] = useState<string>('');
   const screenshotInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Secure Auto-Save Draft status
+  const [draftSavedAt, setDraftSavedAt] = useState<string>('');
+  const [draftRestoredNotice, setDraftRestoredNotice] = useState<boolean>(false);
+  const draftLoadedRef = useRef<boolean>(false);
 
   // Dynamic payment QR code
   const [paymentQrDataUrl, setPaymentQrDataUrl] = useState<string>('');
@@ -91,6 +97,97 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
       checkSponsor(preFilledSponsorId);
     }
   }, [preFilledSponsorId]);
+
+  // Load Secure Auto-Saved Registration Draft when modal opens
+  useEffect(() => {
+    if (!isOpen || draftLoadedRef.current) return;
+    draftLoadedRef.current = true;
+    const saved = api.loadSecureRegDraft();
+    if (saved && (saved.name || saved.email || saved.phone || saved.paymentAddress || saved.utrNumber || saved.paymentScreenshot)) {
+      if (!preFilledSponsorId && saved.sponsorId) {
+        setSponsorId(saved.sponsorId);
+        checkSponsor(saved.sponsorId);
+      }
+      if (saved.name) setName(saved.name);
+      if (saved.email) setEmail(saved.email);
+      if (saved.phone) setPhone(saved.phone);
+      if (saved.paymentAddress) setPaymentAddress(saved.paymentAddress);
+      if (saved.accountHolderType) setAccountHolderType(saved.accountHolderType);
+      if (!preSelectedPlanId && saved.planId) setPlanId(saved.planId);
+      if (saved.utrNumber) setUtrNumber(saved.utrNumber);
+      if (saved.profilePic) setProfilePic(saved.profilePic);
+      if (saved.personalQrLink) setPersonalQrLink(saved.personalQrLink);
+      if (saved.avatarFrame) setAvatarFrame(saved.avatarFrame as AvatarFrameType);
+      if (saved.paymentScreenshot) {
+        setPaymentScreenshot(saved.paymentScreenshot);
+        setScreenshotPreview(saved.paymentScreenshot);
+      }
+      if (saved.securityQuestion) setSecurityQuestion(saved.securityQuestion);
+      setDraftSavedAt(saved.updatedAt);
+      setDraftRestoredNotice(true);
+    }
+  }, [isOpen]);
+
+  // Securely Auto-Save non-sensitive registration details (never stores raw password/secret answer)
+  useEffect(() => {
+    if (!isOpen) return;
+    const hasMeaningfulData = Boolean(
+      name.trim() || email.trim() || phone.trim() || paymentAddress.trim() || utrNumber.trim() || paymentScreenshot || profilePic
+    );
+    if (!hasMeaningfulData) return;
+
+    const timer = setTimeout(() => {
+      const { savedAt } = api.saveSecureRegDraft({
+        sponsorId: sponsorId.trim().toUpperCase(),
+        name,
+        email,
+        phone,
+        paymentAddress,
+        accountHolderType,
+        planId,
+        utrNumber,
+        profilePic,
+        personalQrLink,
+        avatarFrame,
+        paymentScreenshot,
+        securityQuestion,
+      });
+      setDraftSavedAt(savedAt);
+    }, 350);
+
+    return () => clearTimeout(timer);
+  }, [
+    isOpen,
+    sponsorId,
+    name,
+    email,
+    phone,
+    paymentAddress,
+    accountHolderType,
+    planId,
+    utrNumber,
+    profilePic,
+    personalQrLink,
+    avatarFrame,
+    paymentScreenshot,
+    securityQuestion,
+  ]);
+
+  const handleClearDraft = () => {
+    api.clearSecureRegDraft();
+    setName('');
+    setEmail('');
+    setPhone('');
+    setPassword('');
+    setPaymentAddress('');
+    setUtrNumber('');
+    setPaymentScreenshot('');
+    setScreenshotPreview('');
+    setProfilePic('');
+    setSecurityAnswer('');
+    setDraftSavedAt('');
+    setDraftRestoredNotice(false);
+  };
 
   // Generate UPI Payment QR Code when plan changes
   useEffect(() => {
@@ -207,10 +304,15 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
         personalQrLink,
         avatarFrame,
         paymentScreenshot,
+        utrNumber: utrNumber.trim().toUpperCase() || undefined,
         deviceInfo,
       });
 
       if (data.success && data.user) {
+        api.clearSecureRegDraft();
+        draftLoadedRef.current = false;
+        setDraftSavedAt('');
+        setDraftRestoredNotice(false);
         onRegisterSuccess(data.user);
         onClose();
       } else {
@@ -277,6 +379,33 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
 
         {/* Form Body - Scrollable */}
         <form onSubmit={handleSubmit} className="p-4 sm:p-6 overflow-y-auto space-y-4">
+          {/* Secure Auto-Save Status Pill */}
+          <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-2xl flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div className="flex items-center gap-1.5 text-emerald-900 font-bold">
+              <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>
+                🔒 सुरक्षित ऑटो-सेव सक्रिय
+                {draftSavedAt
+                  ? ` • अंतिम सेव ${new Date(draftSavedAt).toLocaleTimeString('hi-IN')}`
+                  : ' • डेटा सुरक्षित रूप से ऑटो-सेव होगा'}
+              </span>
+              {draftRestoredNotice && (
+                <span className="bg-emerald-600 text-white px-2 py-0.5 rounded-full text-[9px] font-black">
+                  पिछला डेटा रीस्टोर हुआ
+                </span>
+              )}
+            </div>
+            {draftSavedAt && (
+              <button
+                type="button"
+                onClick={handleClearDraft}
+                className="text-[10px] font-black text-rose-700 hover:underline px-2 py-0.5 bg-white border border-rose-200 rounded-lg"
+              >
+                ड्राफ्ट साफ करें
+              </button>
+            )}
+          </div>
+
           {errorMessage && (
             <div className="p-3 bg-rose-50 border border-rose-300 rounded-2xl flex items-start gap-2.5 text-rose-700 text-xs font-semibold">
               <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
@@ -696,6 +825,20 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
                   accept="image/*"
                   className="hidden"
                   onChange={handleScreenshotChange}
+                />
+              </div>
+
+              {/* Optional UTR / Transaction Reference ID */}
+              <div className="pt-1">
+                <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                  UTR / ट्रांजैक्शन आईडी (यदि भुगतान कर दिया हो तो दर्ज करें — वैकल्पिक):
+                </label>
+                <input
+                  type="text"
+                  placeholder="उदा. 412589632145 (12-अंकीय UPI UTR नंबर)"
+                  value={utrNumber}
+                  onChange={(e) => setUtrNumber(e.target.value.toUpperCase())}
+                  className="w-full px-3.5 py-2 rounded-xl bg-white/10 border border-white/25 text-white placeholder:text-slate-400 font-mono text-xs font-bold focus:outline-hidden focus:ring-2 focus:ring-amber-400"
                 />
               </div>
             </div>

@@ -12,8 +12,6 @@ import {
   AuditLogEntry,
   IncompleteRegistrationRecord,
 } from '../types';
-import { getSheetsAccessToken } from '../firebase';
-import { upsertSingleMemberInGoogleSheet } from './googleSheets';
 
 // Default EmoneyO Settings
 const defaultSettings: SystemSettings = {
@@ -188,7 +186,81 @@ const STORAGE_KEYS = {
   CONTACTS: 'emo_db_contacts_v2',
   AUDIT_LOGS: 'emo_db_audit_logs_v1',
   INCOMPLETE_REGS: 'emo_pending_registrations_v1',
+  SECURE_REG_DRAFT: 'emo_secure_reg_draft_v1',
+  SECURE_DRAFT_ID: 'emo_secure_draft_id_v1',
 };
+
+export interface SecureRegistrationDraft {
+  draftId: string;
+  sponsorId: string;
+  name: string;
+  email: string;
+  phone: string;
+  paymentAddress: string;
+  accountHolderType: 'self' | 'parent';
+  planId: string;
+  utrNumber?: string;
+  profilePic?: string;
+  personalQrLink?: string;
+  avatarFrame?: string;
+  paymentScreenshot?: string;
+  securityQuestion?: string;
+  updatedAt: string;
+}
+
+function getOrCreateDraftId(): string {
+  try {
+    let id = localStorage.getItem(STORAGE_KEYS.SECURE_DRAFT_ID);
+    if (!id) {
+      id = `draft-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      localStorage.setItem(STORAGE_KEYS.SECURE_DRAFT_ID, id);
+    }
+    return id;
+  } catch {
+    return `draft-${Date.now()}`;
+  }
+}
+
+function computeDraftIntegritySignature(payloadStr: string): string {
+  const deviceKey =
+    (typeof localStorage !== 'undefined' && localStorage.getItem('emo_device_id')) || 'emo-vault-key';
+  let h1 = 0x811c9dc5;
+  const combined = `${deviceKey}|${payloadStr}`;
+  for (let i = 0; i < combined.length; i++) {
+    h1 ^= combined.charCodeAt(i);
+    h1 = Math.imul(h1, 0x01000193);
+  }
+  return (h1 >>> 0).toString(16).padStart(8, '0');
+}
+
+function encodeSecureEnvelope(data: SecureRegistrationDraft): string {
+  const json = JSON.stringify(data);
+  const sig = computeDraftIntegritySignature(json);
+  const bytes = new TextEncoder().encode(json);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return JSON.stringify({ v: 1, sig, p: btoa(bin), ts: data.updatedAt });
+}
+
+function decodeSecureEnvelope(raw: string): SecureRegistrationDraft | null {
+  try {
+    const env = JSON.parse(raw);
+    if (!env || env.v !== 1 || !env.p || !env.sig) return null;
+    const bin = atob(env.p);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    const json = new TextDecoder().decode(bytes);
+    const expected = computeDraftIntegritySignature(json);
+    if (expected !== env.sig) return null;
+    return JSON.parse(json) as SecureRegistrationDraft;
+  } catch {
+    return null;
+  }
+}
 
 function getLocalAuditLogs(): AuditLogEntry[] {
   try {
@@ -292,6 +364,8 @@ function upsertLocalUser(user: User, extras?: { password?: string; securityAnswe
     password: extras?.password || (user as any).password || existing.password,
     securityAnswer: extras?.securityAnswer || (user as any).securityAnswer || existing.securityAnswer,
     paymentScreenshot: extras?.paymentScreenshot || user.paymentScreenshot || existing.paymentScreenshot,
+    utrNumber: user.utrNumber || existing.utrNumber,
+    paymentSubmittedAt: user.paymentSubmittedAt || existing.paymentSubmittedAt,
   };
   if (idx !== -1) {
     users[idx] = merged;
@@ -472,12 +546,6 @@ export const api = {
           securityAnswer: payload.securityAnswer,
           paymentScreenshot: payload.paymentScreenshot,
         });
-        // Auto-upsert to live Google Sheet if admin token happens to be active in memory
-        const sheetToken = getSheetsAccessToken();
-        const localSettings = getLocalSettings();
-        if (sheetToken && localSettings.googleSheetId) {
-          upsertSingleMemberInGoogleSheet(sheetToken, localSettings.googleSheetId, data.user).catch(() => {});
-        }
         await this.recordAuditLog({
           eventType: 'registration',
           status: 'success',
@@ -560,6 +628,8 @@ export const api = {
           },
         ],
         paymentScreenshot: payload.paymentScreenshot,
+        utrNumber: payload.utrNumber ? String(payload.utrNumber).trim().toUpperCase() : undefined,
+        paymentSubmittedAt: payload.paymentScreenshot || payload.utrNumber ? new Date().toISOString() : undefined,
         verificationStatus: 'pending',
         canShareReferral: false,
         registrationDate: new Date().toISOString(),
@@ -665,11 +735,6 @@ export const api = {
         securityAnswer: payload.securityAnswer,
         paymentScreenshot: payload.paymentScreenshot,
       });
-      const sheetToken = getSheetsAccessToken();
-      const localSettings = getLocalSettings();
-      if (sheetToken && localSettings.googleSheetId) {
-        upsertSingleMemberInGoogleSheet(sheetToken, localSettings.googleSheetId, fullMemberObj).catch(() => {});
-      }
       await this.recordAuditLog({
         eventType: 'sponsor_join',
         status: 'success',
@@ -1137,6 +1202,144 @@ export const api = {
     }
   },
 
+  // 7B. Submit Payment UTR & Proof Screenshot (Direct to Admin Pending Registrations)
+  async submitPaymentUtr(payload: {
+    memberId: string;
+    utrNumber: string;
+    paymentScreenshot: string;
+  }): Promise<{ success: boolean; user?: User; message?: string }> {
+    const cleanUtr = String(payload.utrNumber || '').trim().toUpperCase().replace(/\s+/g, '');
+    try {
+      const res = await safeFetch('/api/user/submit-payment-utr', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          memberId: payload.memberId,
+          utrNumber: cleanUtr,
+          paymentScreenshot: payload.paymentScreenshot,
+        }),
+      });
+      if (res?.success && res.user) {
+        upsertLocalUser(res.user, { paymentScreenshot: payload.paymentScreenshot });
+        await this.recordAuditLog({
+          eventType: 'verification',
+          status: 'pending',
+          memberId: res.user.memberId,
+          memberName: res.user.name,
+          email: res.user.email,
+          phone: res.user.phone,
+          reason: `Payment UTR (${cleanUtr}) और पेमेंट प्रूफ स्क्रीनशॉट एडमिन Pending में भेजा गया`,
+          source: 'server',
+        });
+      }
+      return res;
+    } catch {
+      const users = getLocalUsers();
+      const idx = users.findIndex((u) => u.memberId.toUpperCase() === payload.memberId.trim().toUpperCase());
+      if (idx === -1) {
+        return { success: false, message: 'सदस्य डेटा उपलब्ध नहीं है।' };
+      }
+      const nowIso = new Date().toISOString();
+      const updated: User = {
+        ...users[idx],
+        utrNumber: cleanUtr,
+        paymentScreenshot: payload.paymentScreenshot,
+        paymentSubmittedAt: nowIso,
+        verificationStatus: 'pending',
+        canShareReferral: false,
+        rejectionReason: undefined,
+      };
+      users[idx] = updated;
+      saveLocalUsers(users, updated.memberId);
+
+      // Queue for server sync retry so admin definitely receives the UTR + proof
+      addIncompleteReg({
+        tempId: `pending-utr-${updated.memberId}-${Date.now()}`,
+        createdAt: nowIso,
+        reason: `Payment UTR (${cleanUtr}) सर्वर सिंक प्रतीक्षारत`,
+        status: 'local_only',
+        payload: { memberId: updated.memberId, utrNumber: cleanUtr, paymentScreenshot: payload.paymentScreenshot },
+        user: updated,
+      });
+
+      return {
+        success: true,
+        user: updated,
+        message: 'आपका पेमेंट UTR और स्क्रीनशॉट सुरक्षित कर लिया गया है और एडमिन वेरिफिकेशन हेतु सिंक के लिए कतारबद्ध है।',
+      };
+    }
+  },
+
+  // 7C. Secure Auto-Save Registration Draft Vault (never saves raw passwords)
+  saveSecureRegDraft(draftInput: Omit<SecureRegistrationDraft, 'draftId' | 'updatedAt'>): {
+    savedAt: string;
+    draftId: string;
+  } {
+    const draftId = getOrCreateDraftId();
+    const updatedAt = new Date().toISOString();
+    const fullDraft: SecureRegistrationDraft = {
+      ...draftInput,
+      draftId,
+      updatedAt,
+    };
+    try {
+      const encoded = encodeSecureEnvelope(fullDraft);
+      localStorage.setItem(STORAGE_KEYS.SECURE_REG_DRAFT, encoded);
+    } catch {
+      // If screenshot causes quota overflow, save draft without screenshot first
+      try {
+        const compactDraft: SecureRegistrationDraft = { ...fullDraft, paymentScreenshot: undefined, profilePic: undefined };
+        localStorage.setItem(STORAGE_KEYS.SECURE_REG_DRAFT, encodeSecureEnvelope(compactDraft));
+      } catch {
+        // ignore
+      }
+    }
+    // Non-blocking secure draft backup to server vault (excluding large images & passwords)
+    fetch('/api/auth/register-draft', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        draftId,
+        sponsorId: fullDraft.sponsorId,
+        name: fullDraft.name,
+        email: fullDraft.email,
+        phone: fullDraft.phone,
+        paymentAddress: fullDraft.paymentAddress,
+        accountHolderType: fullDraft.accountHolderType,
+        planId: fullDraft.planId,
+        utrNumber: fullDraft.utrNumber,
+        securityQuestion: fullDraft.securityQuestion,
+        avatarFrame: fullDraft.avatarFrame,
+        updatedAt,
+      }),
+    }).catch(() => {});
+
+    return { savedAt: updatedAt, draftId };
+  },
+
+  loadSecureRegDraft(): SecureRegistrationDraft | null {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.SECURE_REG_DRAFT);
+      if (!raw) return null;
+      return decodeSecureEnvelope(raw);
+    } catch {
+      return null;
+    }
+  },
+
+  clearSecureRegDraft(): void {
+    try {
+      const draftId = localStorage.getItem(STORAGE_KEYS.SECURE_DRAFT_ID);
+      localStorage.removeItem(STORAGE_KEYS.SECURE_REG_DRAFT);
+      localStorage.removeItem(STORAGE_KEYS.SECURE_DRAFT_ID);
+      if (draftId) {
+        fetch(`/api/auth/register-draft/${encodeURIComponent(draftId)}`, { method: 'DELETE' }).catch(() => {});
+      }
+    } catch {
+      // ignore
+    }
+  },
+
   // 8. Get Referrals
   async getReferrals(memberId: string): Promise<any> {
     try {
@@ -1513,11 +1716,6 @@ export const api = {
       });
       if (res?.success && res.user) {
         upsertLocalUser(res.user);
-        const sheetToken = getSheetsAccessToken();
-        const localSettings = getLocalSettings();
-        if (sheetToken && localSettings.googleSheetId) {
-          upsertSingleMemberInGoogleSheet(sheetToken, localSettings.googleSheetId, res.user).catch(() => {});
-        }
         await this.recordAuditLog({
           eventType: 'verification',
           status: action === 'approve' ? 'success' : 'rejected',
@@ -1545,11 +1743,6 @@ export const api = {
         user.rejectionReason = reason || 'पेमेंट सत्यापन में विसंगति।';
       }
       saveLocalUsers(users);
-      const sheetToken = getSheetsAccessToken();
-      const localSettings = getLocalSettings();
-      if (sheetToken && localSettings.googleSheetId) {
-        upsertSingleMemberInGoogleSheet(sheetToken, localSettings.googleSheetId, user).catch(() => {});
-      }
       return { success: true, user };
     }
   },
