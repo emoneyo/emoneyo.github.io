@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { User } from '../types';
 import { EmoLogo } from './EmoLogo';
+import { buildReferralLink } from '../services/api';
 
 interface PromotionKitModalProps {
   isOpen: boolean;
@@ -30,7 +31,7 @@ export const PromotionKitModal: React.FC<PromotionKitModalProps> = ({
   if (!isOpen) return null;
 
   const memberId = user?.memberId || 'EMO10ADMIN01';
-  const referralLink = `${window.location.origin}?ref=${memberId}`;
+  const referralLink = buildReferralLink(memberId);
 
   const copyTemplate = (text: string, index: number) => {
     navigator.clipboard.writeText(text);

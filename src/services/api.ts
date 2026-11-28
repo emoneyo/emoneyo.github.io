@@ -725,6 +725,44 @@ export function resolveApiUrl(path: string): string {
   return base ? `${base}${path}` : path;
 }
 
+export function buildReferralLink(memberId: string): string {
+  if (typeof window === 'undefined') return `?ref=${encodeURIComponent(memberId)}`;
+  const url = new URL(`${window.location.origin}${window.location.pathname}`);
+  url.searchParams.set('ref', memberId);
+  const remoteBase = getRemoteApiBaseUrl();
+  if (remoteBase && remoteBase !== window.location.origin) {
+    url.searchParams.set('api', remoteBase);
+  }
+  return url.toString();
+}
+
+export function encodeSingleUserSyncCode(user: User): string {
+  const cachedMatch = getLocalUsers().find(
+    (u) => u.memberId.toUpperCase() === user.memberId.trim().toUpperCase()
+  );
+  const mergedRecord: any = cachedMatch
+    ? mergeVerificationAndFields(cachedMatch, user, user.memberId.trim().toUpperCase())
+    : { ...user };
+  const payload = {
+    exportedAt: new Date().toISOString(),
+    platform: 'EmoneyO',
+    singleUserSync: true,
+    sourceHost: typeof window !== 'undefined' ? window.location.origin : '',
+    users: [mergedRecord],
+  };
+  const jsonStr = JSON.stringify(payload);
+  try {
+    const bytes = new TextEncoder().encode(jsonStr);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) {
+      bin += String.fromCharCode(bytes[i]);
+    }
+    return `EMO-SYNC-V1:${btoa(bin)}`;
+  } catch {
+    return jsonStr;
+  }
+}
+
 export function resolveWebSocketUrl(): string | null {
   if (typeof window === 'undefined') return null;
   const base = getRemoteApiBaseUrl();

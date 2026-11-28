@@ -56,7 +56,7 @@ import { AvatarCropper } from './AvatarCropper';
 import { EmoLogo, EmoneyOSpan } from './EmoLogo';
 import { LiveAvatarFrame, ALL_AVATAR_FRAMES } from './LiveAvatarFrame';
 import { IoisSocialHub } from './IoisSocialHub';
-import { api } from '../services/api';
+import { api, buildReferralLink, encodeSingleUserSyncCode } from '../services/api';
 import { readFileAsCompressedDataUrl } from '../utils/imageCompress';
 
 interface UserDashboardProps {
@@ -160,6 +160,8 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
   const [utrError, setUtrError] = useState<string>('');
   const [utrSuccessMsg, setUtrSuccessMsg] = useState<string>('');
   const utrScreenshotInputRef = useRef<HTMLInputElement | null>(null);
+  const [serverConnected, setServerConnected] = useState<boolean | null>(null);
+  const [copiedSyncCode, setCopiedSyncCode] = useState<boolean>(false);
 
   // IOIS CHAT & HELP Live Notifications
   const [socialNotifs, setSocialNotifs] = useState<{
@@ -228,7 +230,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     }
   }, [isEditingProfile, user]);
 
-  const referralUrl = `${window.location.origin}?ref=${user.memberId}`;
+  const referralUrl = buildReferralLink(user.memberId);
 
   // Fetch Referral Team data
   const fetchTeam = async () => {
@@ -285,6 +287,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     fetchTeam();
     fetchChat();
     fetchSocialNotifications();
+    api.checkServerConnection().then((h) => setServerConnected(h.connected)).catch(() => setServerConnected(false));
   }, [user.memberId]);
 
   // 5-Second Live Polling for Admin Support Chat + IOIS Chat & Friend notifications
@@ -314,6 +317,32 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     navigator.clipboard.writeText(user.memberId);
     setCopiedId(true);
     setTimeout(() => setCopiedId(false), 2000);
+  };
+
+  const handleCopyUserSyncCode = (targetUser: User = user) => {
+    const code = encodeSingleUserSyncCode(targetUser);
+    const fallbackCopy = (text: string) => {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      try {
+        document.execCommand('copy');
+      } catch {
+        // ignore
+      }
+      document.body.removeChild(ta);
+    };
+    if (navigator?.clipboard?.writeText) {
+      navigator.clipboard.writeText(code).catch(() => fallbackCopy(code));
+    } else {
+      fallbackCopy(code);
+    }
+    setCopiedSyncCode(true);
+    setTimeout(() => setCopiedSyncCode(false), 3000);
   };
 
   // Handle Photo upload in Chat
@@ -527,10 +556,12 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
         setUtrSuccessMsg(
           res.message || 'आपका पेमेंट UTR और स्क्रीनशॉट सीधे एडमिन के Pending Registrations में भेज दिया गया है!'
         );
-        setTimeout(() => {
-          setShowUtrModal(false);
-          setUtrSuccessMsg('');
-        }, 1600);
+        if (serverConnected !== false) {
+          setTimeout(() => {
+            setShowUtrModal(false);
+            setUtrSuccessMsg('');
+          }, 1600);
+        }
       } else {
         setUtrError(res?.message || 'UTR सबमिट करने में समस्या आई। कृपया पुनः प्रयास करें।');
       }
@@ -857,6 +888,44 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                 </span>
               </button>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* ==================== STATIC MODE ADMIN SYNC CODE HELPER (WHEN NO CENTRAL SERVER) ==================== */}
+      {serverConnected === false && (
+        <div className="mt-4 bg-gradient-to-r from-amber-50 via-orange-50 to-amber-50 border-2 border-amber-300 rounded-2xl p-3.5 sm:p-4 shadow-xs space-y-2.5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="space-y-0.5">
+              <p className="text-xs font-black text-amber-950 flex items-center gap-1.5">
+                <Upload className="w-4 h-4 text-amber-700 shrink-0" />
+                <span>एडमिन पैनल में अपना पेमेंट स्क्रीनशॉट (SS) व रजिस्ट्रेशन डेटा भेजें</span>
+              </p>
+              <p className="text-[11px] text-amber-900 leading-relaxed">
+                अभी यह साइट बिना सेंट्रल सर्वर (Static Mode) पर चल रही है, इसलिए आपका पेमेंट स्क्रीनशॉट केवल इसी डिवाइस में सेव है। नीचे दिए बटन से अपना <strong>सिंक कोड (SS सहित)</strong> कॉपी करके एडमिन को भेजें — एडमिन इसे कंट्रोल पैनल में पेस्ट करके तुरंत आपका KYC वेरिफाई कर देंगे।
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => handleCopyUserSyncCode(user)}
+                className="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white font-black text-xs rounded-xl shadow-xs transition-all active:scale-95 flex items-center gap-1.5"
+              >
+                {copiedSyncCode ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedSyncCode ? 'सिंक कोड कॉपी हो गया!' : 'SS सिंक कोड कॉपी करें'}</span>
+              </button>
+              {telegramLink && (
+                <a
+                  href={telegramLink}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="px-3 py-2 bg-sky-600 hover:bg-sky-700 text-white font-black text-xs rounded-xl shadow-xs transition-all flex items-center gap-1.5"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>एडमिन Telegram</span>
+                </a>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -2164,9 +2233,21 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
               )}
 
               {utrSuccessMsg && (
-                <div className="p-3 bg-emerald-50 border border-emerald-300 rounded-2xl text-emerald-800 text-xs font-bold flex items-start gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                  <span>{utrSuccessMsg}</span>
+                <div className="p-3 bg-emerald-50 border border-emerald-300 rounded-2xl text-emerald-800 text-xs font-bold space-y-2">
+                  <div className="flex items-start gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                    <span>{utrSuccessMsg}</span>
+                  </div>
+                  {serverConnected === false && (
+                    <button
+                      type="button"
+                      onClick={() => handleCopyUserSyncCode(user)}
+                      className="w-full py-2 px-3 bg-amber-600 hover:bg-amber-700 text-white font-black text-xs rounded-xl flex items-center justify-center gap-1.5"
+                    >
+                      {copiedSyncCode ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedSyncCode ? 'SS सिंक कोड कॉपी हो गया! एडमिन को भेजें' : 'एडमिन के लिए SS सिंक कोड कॉपी करें'}</span>
+                    </button>
+                  )}
                 </div>
               )}
 

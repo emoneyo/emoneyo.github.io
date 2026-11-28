@@ -30,7 +30,7 @@ import {
 import { User, AvatarFrameType } from '../types';
 import { EmoLogo, EmoneyOSpan } from './EmoLogo';
 import { LiveAvatarFrame, ALL_AVATAR_FRAMES } from './LiveAvatarFrame';
-import { api } from '../services/api';
+import { api, buildReferralLink } from '../services/api';
 
 interface DigitalIdCardProps {
   user: User | null;
@@ -102,7 +102,7 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
   // Generate QR Code
   useEffect(() => {
     if (!displayUser) return;
-    const refUrl = displayUser.personalQrLink || `${window.location.origin}?ref=${displayUser.memberId}`;
+    const refUrl = displayUser.personalQrLink || buildReferralLink(displayUser.memberId);
     QRCode.toDataURL(refUrl, {
       width: 140,
       margin: 1,
@@ -186,7 +186,7 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
   };
 
   const copySponsorLink = (memberId: string) => {
-    const link = `${window.location.origin}${window.location.pathname}?ref=${memberId}`;
+    const link = buildReferralLink(memberId);
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(link).catch(() => {
         fallbackCopy(link);
@@ -243,7 +243,7 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
           accountHolderType: 'self',
           sponsorId: 'EMO***01',
           sponsorName: 'EmoneyO Official Head Office',
-          personalQrLink: `${window.location.origin}${window.location.pathname}?ref=${rawMemberId}`,
+          personalQrLink: buildReferralLink(rawMemberId),
         };
 
         setGuestSponsor(sponsorObj);
@@ -252,7 +252,7 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
         setSponsorCardFlipped(false);
 
         // Generate QR code for this sponsor's referral URL
-        const refUrl = `${window.location.origin}${window.location.pathname}?ref=${rawMemberId}`;
+        const refUrl = buildReferralLink(rawMemberId);
         QRCode.toDataURL(refUrl, {
           width: 140,
           margin: 1,
