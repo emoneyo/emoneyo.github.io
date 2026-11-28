@@ -20,6 +20,7 @@ export const AvatarCropper: React.FC<AvatarCropperProps> = ({
   const [position, setPosition] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const [dragStart, setDragStart] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [fileError, setFileError] = useState<string>('');
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const imageRef = useRef<HTMLImageElement | null>(null);
@@ -49,15 +50,18 @@ export const AvatarCropper: React.FC<AvatarCropperProps> = ({
     const file = e.target.files?.[0];
     if (file) {
       if (file.size > 5 * 1024 * 1024) {
-        alert('कृपया 5MB से छोटी फ़ाइल चुनें।');
+        setFileError('कृपया 5MB से छोटी फ़ाइल चुनें।');
+        e.target.value = '';
         return;
       }
+      setFileError('');
       const reader = new FileReader();
       reader.onload = () => {
         setImageSrc(reader.result as string);
       };
       reader.readAsDataURL(file);
     }
+    e.target.value = '';
   };
 
   const drawPreview = () => {
@@ -168,6 +172,11 @@ export const AvatarCropper: React.FC<AvatarCropperProps> = ({
 
         {/* Workspace Body */}
         <div className="p-4 flex flex-col items-center">
+          {fileError && (
+            <div className="w-full mb-3 p-2.5 bg-rose-50 border border-rose-200 rounded-xl text-rose-700 text-xs font-bold text-center">
+              {fileError}
+            </div>
+          )}
           {!imageSrc ? (
             <div
               onClick={() => fileInputRef.current?.click()}

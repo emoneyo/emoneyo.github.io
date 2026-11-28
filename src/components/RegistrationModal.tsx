@@ -285,10 +285,12 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     if (file.size > 12 * 1024 * 1024) {
-      alert('फ़ाइल का आकार 12MB से कम होना चाहिए।');
+      setErrorMessage('फ़ाइल का आकार 12MB से कम होना चाहिए।');
+      e.target.value = '';
       return;
     }
     try {
+      setErrorMessage('');
       const compressed = await readFileAsCompressedDataUrl(file, {
         maxDim: 1000,
         quality: 0.78,
@@ -297,8 +299,9 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
       setPaymentScreenshot(compressed);
       setScreenshotPreview(compressed);
     } catch {
-      alert('स्क्रीनशॉट पढ़ने में समस्या आई। कृपया दूसरी इमेज चुनें।');
+      setErrorMessage('स्क्रीनशॉट पढ़ने में समस्या आई। कृपया दूसरी इमेज चुनें।');
     }
+    e.target.value = '';
   };
 
   const copyUpiId = () => {
@@ -395,6 +398,10 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
     }
     if (!name.trim() || !email.trim() || !phone.trim() || !password.trim() || !paymentAddress.trim()) {
       setErrorMessage('कृपया सभी आवश्यक फ़ील्ड (*) ध्यानपूर्वक भरें।');
+      return;
+    }
+    if (password.trim().length < 6) {
+      setErrorMessage('लॉगिन पासवर्ड कम से कम 6 अक्षरों का होना चाहिए।');
       return;
     }
     if (!isValidTenDigitPhone(phone)) {
@@ -604,7 +611,8 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
                 <input
                   type="password"
                   required
-                  placeholder="मजबूत पासवर्ड बनाएं"
+                  minLength={6}
+                  placeholder="कम से कम 6 अक्षरों का पासवर्ड"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs sm:text-sm font-medium focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
@@ -905,7 +913,7 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
                       भुगतान का स्क्रीनशॉट यहाँ अपलोड करें
                     </p>
                     <p className="text-[10px] text-slate-400 mt-0.5">
-                      JPG, PNG (अधिकतम 8MB) - एडमिन वेरिफिकेशन हेतु अनिवार्य
+                      JPG, PNG (अधिकतम 12MB) - एडमिन वेरिफिकेशन हेतु अनिवार्य
                     </p>
                   </div>
                 )}
@@ -957,6 +965,13 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
               />
             </div>
           </div>
+
+          {errorMessage && (
+            <div className="p-3 bg-rose-50 border border-rose-300 rounded-2xl flex items-start gap-2.5 text-rose-700 text-xs font-semibold">
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <span>{errorMessage}</span>
+            </div>
+          )}
 
           {/* Submit Button */}
           <button

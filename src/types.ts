@@ -83,6 +83,7 @@ export interface User {
   utrNumber?: string;
   paymentSubmittedAt?: string;
   verificationStatus: 'pending' | 'approved' | 'rejected';
+  statusUpdatedAt?: string;
   rejectionReason?: string;
   canShareReferral: boolean;
   registrationDate: string;

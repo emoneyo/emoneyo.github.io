@@ -432,26 +432,131 @@ function saveLocalUsers(users: User[], protectMemberId?: string) {
   }
 }
 
+function syncUserToIncompleteRegs(user: User) {
+  if (!user || !user.memberId) return;
+  const cleanId = user.memberId.trim().toUpperCase();
+  const items = readIncompleteRegs();
+  let changed = false;
+  const next = items.map((rec) => {
+    if (rec.user?.memberId && rec.user.memberId.trim().toUpperCase() === cleanId) {
+      changed = true;
+      return { ...rec, user: { ...rec.user, ...user } };
+    }
+    return rec;
+  });
+  if (changed) {
+    writeIncompleteRegs(next);
+  }
+}
+
+function mergeVerificationAndFields(existing: any, inc: any, cleanId: string, extras?: { password?: string; securityAnswer?: string; paymentScreenshot?: string }): any {
+  const merged: any = {
+    ...existing,
+    ...inc,
+    memberId: existing?.memberId || cleanId,
+    password:
+      extras?.password ||
+      ((inc as any)?.password && (inc as any).password !== 'Password@123'
+        ? (inc as any).password
+        : existing?.password || (inc as any)?.password),
+    securityAnswer: extras?.securityAnswer || (inc as any)?.securityAnswer || existing?.securityAnswer,
+    paymentScreenshot: extras?.paymentScreenshot || inc?.paymentScreenshot || existing?.paymentScreenshot,
+    utrNumber: inc?.utrNumber || existing?.utrNumber,
+    paymentSubmittedAt: inc?.paymentSubmittedAt || existing?.paymentSubmittedAt,
+  };
+
+  const exStatus = existing?.verificationStatus as 'pending' | 'approved' | 'rejected' | undefined;
+  const inStatus = inc?.verificationStatus as 'pending' | 'approved' | 'rejected' | undefined;
+  const exStatusTs = String(existing?.statusUpdatedAt || '');
+  const inStatusTs = String(inc?.statusUpdatedAt || '');
+  const inPayTs = String(inc?.paymentSubmittedAt || '');
+
+  let resolvedStatus: 'pending' | 'approved' | 'rejected' = inStatus || exStatus || 'pending';
+  let resolvedReason: string | undefined = inc?.rejectionReason || existing?.rejectionReason;
+  let resolvedStatusTs: string | undefined = inStatusTs || exStatusTs || undefined;
+
+  if (exStatus) {
+    if (exStatus === 'approved') {
+      if (inStatus === 'rejected' && inStatusTs && (!exStatusTs || inStatusTs > exStatusTs)) {
+        resolvedStatus = 'rejected';
+        resolvedReason = inc?.rejectionReason || existing?.rejectionReason;
+        resolvedStatusTs = inStatusTs;
+      } else {
+        resolvedStatus = 'approved';
+        resolvedReason = undefined;
+        resolvedStatusTs = exStatusTs || inStatusTs || undefined;
+      }
+    } else if (inStatusTs && exStatusTs) {
+      if (inStatusTs >= exStatusTs && (inStatus === 'approved' || inStatus === 'rejected')) {
+        resolvedStatus = inStatus;
+        resolvedReason = resolvedStatus === 'rejected' ? inc?.rejectionReason || existing?.rejectionReason : undefined;
+        resolvedStatusTs = inStatusTs;
+      } else if (exStatus === 'rejected' && inStatus === 'pending' && inc?.utrNumber && inPayTs && inPayTs > exStatusTs) {
+        resolvedStatus = 'pending';
+        resolvedReason = undefined;
+        resolvedStatusTs = inPayTs;
+      } else {
+        resolvedStatus = exStatus;
+        resolvedReason = resolvedStatus === 'rejected' ? existing?.rejectionReason : undefined;
+        resolvedStatusTs = exStatusTs;
+      }
+    } else if (exStatusTs && !inStatusTs) {
+      // Explicit stamped local admin decision beats unstamped snapshot unless user submitted a newer UTR while rejected
+      if (inStatus === 'pending' && inc?.utrNumber && inPayTs && inPayTs > exStatusTs) {
+        resolvedStatus = 'pending';
+        resolvedReason = undefined;
+        resolvedStatusTs = inPayTs;
+      } else {
+        resolvedStatus = exStatus;
+        resolvedReason = resolvedStatus === 'rejected' ? existing?.rejectionReason : undefined;
+        resolvedStatusTs = exStatusTs;
+      }
+    } else if (inStatusTs && !exStatusTs) {
+      resolvedStatus = inStatus || exStatus;
+      resolvedReason = resolvedStatus === 'rejected' ? inc?.rejectionReason || existing?.rejectionReason : undefined;
+      resolvedStatusTs = inStatusTs;
+    } else {
+      // Neither is timestamped: approved > rejected > pending (except newer UTR moves rejected -> pending)
+      if (exStatus === 'rejected') {
+        if (inStatus === 'approved') {
+          resolvedStatus = 'approved';
+          resolvedReason = undefined;
+        } else if (inStatus === 'pending' && inc?.utrNumber && inPayTs > String(existing?.paymentSubmittedAt || '')) {
+          resolvedStatus = 'pending';
+          resolvedReason = undefined;
+        } else {
+          resolvedStatus = 'rejected';
+          resolvedReason = existing?.rejectionReason || inc?.rejectionReason;
+        }
+      } else {
+        resolvedStatus = inStatus || 'pending';
+        resolvedReason = resolvedStatus === 'rejected' ? inc?.rejectionReason || existing?.rejectionReason : undefined;
+      }
+    }
+  }
+
+  merged.verificationStatus = resolvedStatus;
+  merged.canShareReferral = resolvedStatus === 'approved';
+  merged.rejectionReason = resolvedStatus === 'rejected' ? resolvedReason : undefined;
+  if (resolvedStatusTs) merged.statusUpdatedAt = resolvedStatusTs;
+
+  return merged;
+}
+
 function upsertLocalUser(user: User, extras?: { password?: string; securityAnswer?: string; paymentScreenshot?: string }) {
   if (!user || !user.memberId) return;
   const users = getLocalUsers();
-  const idx = users.findIndex((u) => u.memberId.toUpperCase() === user.memberId.toUpperCase());
+  const cleanId = user.memberId.trim().toUpperCase();
+  const idx = users.findIndex((u) => u.memberId.toUpperCase() === cleanId);
   const existing: any = idx !== -1 ? users[idx] : {};
-  const merged: any = {
-    ...existing,
-    ...user,
-    password: extras?.password || (user as any).password || existing.password,
-    securityAnswer: extras?.securityAnswer || (user as any).securityAnswer || existing.securityAnswer,
-    paymentScreenshot: extras?.paymentScreenshot || user.paymentScreenshot || existing.paymentScreenshot,
-    utrNumber: user.utrNumber || existing.utrNumber,
-    paymentSubmittedAt: user.paymentSubmittedAt || existing.paymentSubmittedAt,
-  };
+  const merged = idx !== -1 ? mergeVerificationAndFields(existing, user, cleanId, extras) : { ...user, ...extras };
   if (idx !== -1) {
     users[idx] = merged;
   } else {
     users.push(merged);
   }
-  saveLocalUsers(users, user.memberId);
+  syncUserToIncompleteRegs(merged);
+  saveLocalUsers(users, merged.memberId);
 }
 
 function upsertLocalUsersBatch(incomingUsers: User[]): { addedUsers: number; updatedUsers: number; users: User[] } {
@@ -473,18 +578,7 @@ function upsertLocalUsersBatch(incomingUsers: User[]): { addedUsers: number; upd
       users.push({ ...inc, memberId: cleanId });
       addedUsers++;
     } else {
-      const existing: any = users[idx];
-      const merged: any = {
-        ...existing,
-        ...inc,
-        memberId: existing.memberId || cleanId,
-        password: (inc as any).password && (inc as any).password !== 'Password@123' ? (inc as any).password : existing.password || (inc as any).password,
-        securityAnswer: (inc as any).securityAnswer || existing.securityAnswer,
-        paymentScreenshot: inc.paymentScreenshot || existing.paymentScreenshot,
-        utrNumber: inc.utrNumber || existing.utrNumber,
-        paymentSubmittedAt: inc.paymentSubmittedAt || existing.paymentSubmittedAt,
-        rejectionReason: inc.rejectionReason || existing.rejectionReason,
-      };
+      const merged = mergeVerificationAndFields(users[idx], inc, cleanId);
       users[idx] = merged;
       updatedUsers++;
     }
@@ -1636,16 +1730,19 @@ export const api = {
         return { success: false, message: 'सदस्य डेटा उपलब्ध नहीं है।' };
       }
       const nowIso = new Date().toISOString();
+      const wasApproved = users[idx].verificationStatus === 'approved';
       const updated: User = {
         ...users[idx],
         utrNumber: cleanUtr,
         paymentScreenshot: payload.paymentScreenshot,
         paymentSubmittedAt: nowIso,
-        verificationStatus: 'pending',
-        canShareReferral: false,
+        verificationStatus: wasApproved ? 'approved' : 'pending',
+        canShareReferral: wasApproved,
         rejectionReason: undefined,
+        statusUpdatedAt: wasApproved ? users[idx].statusUpdatedAt : nowIso,
       };
       users[idx] = updated;
+      syncUserToIncompleteRegs(updated);
       saveLocalUsers(users, updated.memberId);
 
       // Queue for server sync retry so admin definitely receives the UTR + proof
@@ -2165,18 +2262,37 @@ export const api = {
       return res;
     } catch {
       const users = getLocalUsers();
-      const user = users.find((u) => u.memberId.toUpperCase() === memberId.trim().toUpperCase());
-      if (!user) return { success: false, message: 'यूजर नहीं मिला।' };
+      const idx = users.findIndex((u) => u.memberId.toUpperCase() === memberId.trim().toUpperCase());
+      if (idx === -1) return { success: false, message: 'यूजर नहीं मिला।' };
+      const nowIso = new Date().toISOString();
+      const user = { ...users[idx] };
       if (action === 'approve') {
         user.verificationStatus = 'approved';
         user.canShareReferral = true;
         user.rejectionReason = undefined;
+        user.statusUpdatedAt = nowIso;
       } else {
         user.verificationStatus = 'rejected';
         user.canShareReferral = false;
         user.rejectionReason = reason || 'पेमेंट सत्यापन में विसंगति।';
+        user.statusUpdatedAt = nowIso;
       }
-      saveLocalUsers(users);
+      users[idx] = user;
+      syncUserToIncompleteRegs(user);
+      saveLocalUsers(users, user.memberId);
+      await this.recordAuditLog({
+        eventType: 'verification',
+        status: action === 'approve' ? 'success' : 'rejected',
+        memberId: user.memberId,
+        memberName: user.name,
+        email: user.email,
+        phone: user.phone,
+        reason:
+          action === 'approve'
+            ? 'एडमिन द्वारा KYC अप्रूव किया गया'
+            : `एडमिन द्वारा अस्वीकृत: ${user.rejectionReason}`,
+        source: 'local_fallback',
+      });
       return { success: true, user };
     }
   },
@@ -2348,6 +2464,16 @@ export const api = {
     );
   },
 
+  ensureIncompleteUsersCached(): void {
+    const items = readIncompleteRegs();
+    const userSnapshots = items
+      .map((i) => i.user)
+      .filter((u): u is User => Boolean(u && u.memberId));
+    if (userSnapshots.length > 0) {
+      upsertLocalUsersBatch(userSnapshots);
+    }
+  },
+
   markRegistrationSynced(tempId: string, memberId?: string): void {
     removeIncompleteReg(tempId);
     if (memberId) removeIncompleteReg(memberId);
@@ -2356,10 +2482,24 @@ export const api = {
   async retryIncompleteRegistrations(cachedFallbackUser?: User | null): Promise<{
     syncedCount: number;
     failedCount: number;
+    serverConnected: boolean;
     restoredUser?: User;
     message: string;
   }> {
+    this.ensureIncompleteUsersCached();
     const pending = readIncompleteRegs();
+    const health = await this.checkServerConnection();
+
+    if (!health.connected) {
+      return {
+        syncedCount: 0,
+        failedCount: pending.length,
+        serverConnected: false,
+        message:
+          'लाइव सेंट्रल सर्वर अभी इस वेबसाइट से जुड़ा नहीं है। आपका सारा डेटा इस डिवाइस के लोकल स्टोरेज में सुरक्षित सेव है — एडमिन पैनल या लाइव सर्वर URL जुड़ते ही यह अपने आप सिंक हो जाएगा।',
+      };
+    }
+
     let syncedCount = 0;
     let failedCount = 0;
     let restoredUser: User | undefined;
@@ -2369,7 +2509,7 @@ export const api = {
         if (rec.user && rec.user.memberId) {
           const mergeRes = await this.cloudMerge({ users: [rec.user] });
           const restoreRes = await this.cloudRestoreLogin(rec.user, rec.payload?.deviceInfo, true).catch(() => null);
-          if (mergeRes?.success || restoreRes?.success) {
+          if ((mergeRes?.success && !mergeRes?.localOnly) || restoreRes?.success) {
             const finalUser = restoreRes?.user || rec.user;
             upsertLocalUser(finalUser, {
               password: rec.payload?.password,
@@ -2384,7 +2524,7 @@ export const api = {
               status: 'success',
               memberId: finalUser.memberId,
               memberName: finalUser.name,
-              reason: 'अधूरा/लोकल रजिस्ट्रेशन सफलतापूर्वक सर्वर पर री-सिंक हुआ',
+              reason: 'अधूरा/लोकल रजिस्ट्रेशन सफलतापूर्वक सेंट्रल सर्वर पर सिंक हुआ',
               source: 'server',
             });
           } else {
@@ -2416,6 +2556,13 @@ export const api = {
               reason: 'अधूरा रजिस्ट्रेशन री-सिंक करके सर्वर पर सेव किया गया',
               source: 'server',
             });
+          } else if (
+            String(regRes?.message || '').includes('पहले से रजिस्टर्ड') ||
+            String(regRes?.message || '').includes('पहले से')
+          ) {
+            // Already exists on server — clean up stale pending flag cleanly
+            removeIncompleteReg(rec.tempId);
+            syncedCount++;
           } else {
             failedCount++;
           }
@@ -2449,11 +2596,12 @@ export const api = {
     return {
       syncedCount,
       failedCount,
+      serverConnected: true,
       restoredUser,
       message:
         syncedCount > 0
-          ? `✅ ${syncedCount} अधूरा/लोकल डेटा सर्वर से सफलतापूर्वक सिंक हो गया!`
-          : 'अभी सर्वर से कनेक्शन नहीं हो पाया है — आपका डेटा लोकल डिवाइस में सुरक्षित है। कृपया थोड़ी देर बाद पुनः प्रयास करें।',
+          ? `✅ ${syncedCount} रिकॉर्ड सेंट्रल सर्वर से सफलतापूर्वक हमेशा के लिए सिंक हो गए!`
+          : 'अभी सर्वर सिंक में समस्या आई। कृपया पुनः प्रयास करें।',
     };
   },
 

@@ -100,6 +100,7 @@ export const SponsorJoinMemberModal: React.FC<SponsorJoinMemberModalProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     try {
+      setErrorMsg('');
       const compressed = await readFileAsCompressedDataUrl(file, {
         maxDim: 1000,
         quality: 0.78,
@@ -107,8 +108,9 @@ export const SponsorJoinMemberModal: React.FC<SponsorJoinMemberModalProps> = ({
       });
       setPaymentScreenshot(compressed);
     } catch {
-      alert('स्क्रीनशॉट प्रोसेस करने में समस्या आई।');
+      setErrorMsg('स्क्रीनशॉट प्रोसेस करने में समस्या आई। कृपया दूसरी इमेज चुनें।');
     }
+    e.target.value = '';
   };
 
   const handleSubmit = async (e: React.FormEvent) => {

@@ -10,10 +10,22 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
-const DATA_ROOT = process.env.EMO_DATA_DIR ? path.resolve(process.env.EMO_DATA_DIR) : __dirname;
-if (!fs.existsSync(DATA_ROOT)) {
-  fs.mkdirSync(DATA_ROOT, { recursive: true });
+function resolveDataRoot(): string {
+  const customDir = process.env.EMO_DATA_DIR ? path.resolve(process.env.EMO_DATA_DIR) : '';
+  if (customDir) {
+    try {
+      if (!fs.existsSync(customDir)) {
+        fs.mkdirSync(customDir, { recursive: true });
+      }
+      fs.accessSync(customDir, fs.constants.W_OK);
+      return customDir;
+    } catch (err) {
+      console.warn(`EMO_DATA_DIR (${customDir}) is not writable, falling back to app directory:`, err);
+    }
+  }
+  return __dirname;
 }
+const DATA_ROOT = resolveDataRoot();
 const DATA_FILE = path.resolve(DATA_ROOT, 'server-data.json');
 const VAULTS_ROOT = path.resolve(DATA_ROOT, 'server-vaults');
 
@@ -253,6 +265,7 @@ interface UserRecord {
   utrNumber?: string;
   paymentSubmittedAt?: string;
   verificationStatus: 'pending' | 'approved' | 'rejected';
+  statusUpdatedAt?: string;
   rejectionReason?: string;
   canShareReferral: boolean;
   registrationDate: string;
@@ -1604,6 +1617,45 @@ async function startServer() {
   });
 
   // ==================== ID & PASSWORD RECOVERY ====================
+  app.post('/api/auth/recover', (req: Request, res: Response) => {
+    try {
+      const { identifier, securityAnswer } = req.body || {};
+      if (!identifier || !securityAnswer) {
+        return res.status(400).json({ success: false, message: 'कृपया यूजर आईडी/मोबाइल/ईमेल और सुरक्षा उत्तर दर्ज करें।' });
+      }
+      const db = readDb();
+      const cleanIdent = String(identifier).trim().toLowerCase().replace(/^@/, '');
+      const cleanPhoneIdent = normalizePhone(identifier);
+      const user = db.users.find(
+        (u) =>
+          u.memberId.toLowerCase() === cleanIdent ||
+          (u.username && u.username.toLowerCase() === cleanIdent) ||
+          u.email.trim().toLowerCase() === cleanIdent ||
+          u.phone.trim() === String(identifier).trim() ||
+          (isValidTenDigitPhone(cleanPhoneIdent) && normalizePhone(u.phone) === cleanPhoneIdent)
+      );
+      if (!user) {
+        return res.status(404).json({ success: false, message: 'इस जानकारी से कोई अकाउंट नहीं मिला।' });
+      }
+      if ((user.securityAnswer || 'delhi').trim().toLowerCase() !== String(securityAnswer).trim().toLowerCase()) {
+        return res.status(400).json({ success: false, message: 'सुरक्षा उत्तर मेल नहीं खाया। कृपया सही उत्तर दर्ज करें।' });
+      }
+      return res.json({
+        success: true,
+        message: 'अकाउंट सत्यापन सफल!',
+        recoveredInfo: {
+          memberId: user.memberId,
+          username: user.username,
+          name: user.name,
+          email: user.email,
+          registrationDate: user.registrationDate,
+        },
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, message: 'अकाउंट रिकवरी में त्रुटि: ' + err.message });
+    }
+  });
+
   app.post('/api/auth/recover-id', (req: Request, res: Response) => {
     try {
       const { phone, email, securityAnswer } = req.body;
@@ -1896,9 +1948,12 @@ async function startServer() {
       user.utrNumber = cleanUtr;
       user.paymentScreenshot = paymentScreenshot;
       user.paymentSubmittedAt = nowIso;
-      user.verificationStatus = 'pending';
-      user.canShareReferral = false;
-      user.rejectionReason = undefined;
+      if (user.verificationStatus !== 'approved') {
+        user.verificationStatus = 'pending';
+        user.canShareReferral = false;
+        user.rejectionReason = undefined;
+        user.statusUpdatedAt = nowIso;
+      }
       user.editHistory = user.editHistory || [];
       user.editHistory.push({
         timestamp: nowIso,
@@ -2805,28 +2860,31 @@ async function startServer() {
       if (userIndex === -1) return res.status(404).json({ success: false, message: 'यूजर नहीं मिला।' });
 
       const user = db.users[userIndex];
+      const nowIso = new Date().toISOString();
       if (action === 'approve') {
         user.verificationStatus = 'approved';
         user.canShareReferral = true;
         user.rejectionReason = undefined;
+        user.statusUpdatedAt = nowIso;
         db.messages.push({
           id: `msg-${Date.now()}`,
           memberId: user.memberId,
           sender: 'admin',
           text: `🎉 बधाई हो ${user.name}! आपका अकाउंट एडमिन द्वारा VERIFY व APPROVE कर दिया गया है। आपका डिजिटल आईडी कार्ड और रेफरल लिंक एक्टिवेट हो चुके हैं।`,
-          timestamp: new Date().toISOString(),
+          timestamp: nowIso,
           read: false,
         });
       } else if (action === 'reject') {
         user.verificationStatus = 'rejected';
         user.canShareReferral = false;
         user.rejectionReason = reason || 'पेमेंट सत्यापन में विसंगति या अधूरा स्क्रीनशॉट।';
+        user.statusUpdatedAt = nowIso;
         db.messages.push({
           id: `msg-${Date.now()}`,
           memberId: user.memberId,
           sender: 'admin',
           text: `⚠️ सूचना: आपका वेरिफिकेशन अस्वीकार किया गया है। कारण: ${user.rejectionReason}। कृपया हेल्प डेस्क पर सही पेमेंट स्क्रीनशॉट भेजें।`,
-          timestamp: new Date().toISOString(),
+          timestamp: nowIso,
           read: false,
         });
       }
@@ -2979,28 +3037,58 @@ async function startServer() {
             addedUsers++;
           } else {
             const existing = db.users[idx];
-            // Non-destructive enrichment: fill missing fields or verification status (preserve rejected & reason)
+            // Non-destructive enrichment: fill missing fields & protect verification status monotonically
             if (!existing.profilePic && inc.profilePic) existing.profilePic = inc.profilePic;
             if (!existing.paymentScreenshot && inc.paymentScreenshot) existing.paymentScreenshot = inc.paymentScreenshot;
-            if (inc.utrNumber && (!existing.utrNumber || (inc.paymentSubmittedAt && (!existing.paymentSubmittedAt || inc.paymentSubmittedAt > existing.paymentSubmittedAt)))) {
+            const incPayTs = String(inc.paymentSubmittedAt || '');
+            const existingPayTs = String(existing.paymentSubmittedAt || '');
+            const existingStatusTs = String(existing.statusUpdatedAt || '');
+            if (inc.utrNumber && (!existing.utrNumber || (incPayTs && (!existingPayTs || incPayTs > existingPayTs)))) {
               existing.utrNumber = inc.utrNumber;
               if (inc.paymentScreenshot) existing.paymentScreenshot = inc.paymentScreenshot;
               if (inc.paymentSubmittedAt) existing.paymentSubmittedAt = inc.paymentSubmittedAt;
-              if (existing.verificationStatus === 'rejected') {
+              if (existing.verificationStatus === 'rejected' && (!existingStatusTs || incPayTs > existingStatusTs)) {
                 existing.verificationStatus = 'pending';
                 existing.canShareReferral = false;
                 existing.rejectionReason = undefined;
+                existing.statusUpdatedAt = incPayTs || new Date().toISOString();
               }
             }
             if (!existing.bio && inc.bio) existing.bio = inc.bio;
-            if (existing.verificationStatus === 'pending' && (inc.verificationStatus === 'approved' || inc.verificationStatus === 'rejected')) {
-              existing.verificationStatus = inc.verificationStatus;
-              existing.canShareReferral = inc.verificationStatus === 'approved';
-              if (inc.verificationStatus === 'rejected' && inc.rejectionReason) {
-                existing.rejectionReason = inc.rejectionReason;
+
+            // Monotonic status precedence: stale 'pending' snapshots must never downgrade an approved/rejected account
+            const incStatusTs = String(inc.statusUpdatedAt || '');
+            const incStatus = inc.verificationStatus;
+            if (existing.verificationStatus === 'approved') {
+              if (incStatus === 'rejected' && incStatusTs && (!existingStatusTs || incStatusTs > existingStatusTs)) {
+                existing.verificationStatus = 'rejected';
+                existing.canShareReferral = false;
+                existing.rejectionReason = inc.rejectionReason || existing.rejectionReason;
+                existing.statusUpdatedAt = incStatusTs;
+              }
+            } else if (incStatusTs && (!existingStatusTs || incStatusTs > existingStatusTs)) {
+              if (incStatus === 'approved' || incStatus === 'rejected') {
+                existing.verificationStatus = incStatus;
+                existing.canShareReferral = incStatus === 'approved';
+                existing.rejectionReason =
+                  incStatus === 'rejected' ? inc.rejectionReason || existing.rejectionReason : undefined;
+                existing.statusUpdatedAt = incStatusTs;
+              }
+            } else if (!existingStatusTs) {
+              if (existing.verificationStatus === 'pending' && (incStatus === 'approved' || incStatus === 'rejected')) {
+                existing.verificationStatus = incStatus;
+                existing.canShareReferral = incStatus === 'approved';
+                existing.rejectionReason = incStatus === 'rejected' ? inc.rejectionReason : undefined;
+              } else if (existing.verificationStatus === 'rejected' && incStatus === 'approved') {
+                existing.verificationStatus = 'approved';
+                existing.canShareReferral = true;
+                existing.rejectionReason = undefined;
               }
             }
-            if (!existing.rejectionReason && inc.rejectionReason) {
+            if (existing.verificationStatus === 'approved') {
+              existing.canShareReferral = true;
+              existing.rejectionReason = undefined;
+            } else if (!existing.rejectionReason && existing.verificationStatus === 'rejected' && inc.rejectionReason) {
               existing.rejectionReason = inc.rejectionReason;
             }
             if (inc.password && (!existing.password || existing.password === 'Password@123')) {

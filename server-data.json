@@ -13,7 +13,7 @@
       "planAmount": 1000,
       "sponsorId": "SYSTEM",
       "sponsorName": "EMO Official Head Office",
-      "profilePic": "",
+      "profilePic": "./emoneyo-logo.png",
       "personalQrLink": "upi://pay?pa=8877490845@spicepay&pn=Vikas%20Kumar",
       "avatarFrame": "fire",
       "privacySettings": {
@@ -35,7 +35,14 @@
         "planId": "fast_1000",
         "sponsorId": "SYSTEM",
         "date": "2025-01-01T10:00:00.000Z"
-      }
+      },
+      "username": "vikas_kumar__in01",
+      "friends": [],
+      "friendRequestsSent": [],
+      "friendRequestsReceived": [],
+      "profileViewsCount": 0,
+      "profileViewers": [],
+      "bio": "Founder & Managing Head at EmoneyO (EARN MONEY ONLINE). Help & Official Updates via IOIS CHAT & HELP."
     }
   ],
   "messages": [],
@@ -161,6 +168,29 @@
           }
         ]
       }
-    ]
-  }
+    ],
+    "leaderProfiles": {
+      "founder": {
+        "name": "विकास कुमार (Vikas Kumar)",
+        "role": "संस्थापक एवं मुख्य कार्यकारी (Founder & CEO)",
+        "bio": "डिजिटल नेटवर्किंग, फिनटेक समाधान एवं कम्यूनिटी बिल्डिंग में 5+ वर्षों का अनुभव।",
+        "contact": "newuserhelpline@gmail.com",
+        "dp": "./emoneyo-logo.png"
+      },
+      "support": {
+        "name": "EmoneyO ऑपरेशंस व सपोर्ट टीम",
+        "role": "24x7 वेरिफिकेशन व तकनीकी सुरक्षा डेस्क",
+        "bio": "सदस्यों के पेमेंट स्क्रीनशॉट की पुष्टि, सिंगल-डिवाइस सुरक्षा तथा IOIS CHAT & HELP सपोर्ट का निर्वहन।",
+        "contact": "@NEWUSERHELPLINE (Telegram)",
+        "dp": "./emoneyo-logo.png"
+      }
+    },
+    "homeSliderPhotos": []
+  },
+  "directMessages": [],
+  "groups": [],
+  "groupMessages": [],
+  "socialPosts": [],
+  "contactInquiries": [],
+  "auditLogs": []
 }

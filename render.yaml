@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: emoneyo-api
+    runtime: node
+    plan: starter
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: ALLOWED_CORS_ORIGINS
+        value: https://emoneyo.github.io
+      - key: EMO_DATA_DIR
+        value: /var/data
+    disk:
+      name: emoneyo-data
+      mountPath: /var/data
+      sizeGB: 1

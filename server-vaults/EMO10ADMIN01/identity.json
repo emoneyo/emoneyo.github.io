@@ -1,0 +1,23 @@
+{
+  "memberId": "EMO10ADMIN01",
+  "username": "vikas_kumar__in01",
+  "name": "Vikas Kumar (Founder)",
+  "email": "newuserhelpline@gmail.com",
+  "phone": "8877490845",
+  "bio": "Founder & Managing Head at EmoneyO (EARN MONEY ONLINE). Help & Official Updates via IOIS CHAT & HELP.",
+  "coverTheme": "",
+  "profilePic": "./emoneyo-logo.png",
+  "personalQrLink": "upi://pay?pa=8877490845@spicepay&pn=Vikas%20Kumar",
+  "avatarFrame": "fire",
+  "sponsorId": "SYSTEM",
+  "sponsorName": "EMO Official Head Office",
+  "privacySettings": {
+    "hidePhone": false,
+    "hidePayment": false,
+    "hideEmail": false
+  },
+  "friends": [],
+  "profileViewsCount": 0,
+  "registrationDate": "2025-01-01T10:00:00.000Z",
+  "updatedAt": "2026-11-28T09:54:45.604Z"
+}

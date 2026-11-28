@@ -187,6 +187,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const founderDpInputRef = useRef<HTMLInputElement | null>(null);
   const supportDpInputRef = useRef<HTMLInputElement | null>(null);
+  const founderDpUrlInputRef = useRef<HTMLInputElement | null>(null);
+  const supportDpUrlInputRef = useRef<HTMLInputElement | null>(null);
+  const [adminToast, setAdminToast] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
+
+  const showAdminToast = (type: 'error' | 'success', text: string) => {
+    setAdminToast({ type, text });
+    setTimeout(() => {
+      setAdminToast((prev) => (prev?.text === text ? null : prev));
+    }, 3500);
+  };
 
   useEffect(() => {
     setSettingsForm(systemSettings);
@@ -196,7 +206,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     if ((settingsForm.homeSliderPhotos || []).length >= 7) {
-      alert('अधिकतम 7 स्लाइडर फोटो ही जोड़े जा सकते हैं।');
+      showAdminToast('error', 'अधिकतम 7 स्लाइडर फोटो ही जोड़े जा सकते हैं।');
       return;
     }
     try {
@@ -218,7 +228,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setSliderCaptionInput('');
       setSliderLinkInput('');
     } catch {
-      alert('स्लाइडर फोटो पढ़ने में समस्या आई।');
+      showAdminToast('error', 'स्लाइडर फोटो पढ़ने में समस्या आई।');
     }
     e.target.value = '';
   };
@@ -227,7 +237,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const cleanUrl = sliderUrlInput.trim();
     if (!cleanUrl) return;
     if ((settingsForm.homeSliderPhotos || []).length >= 7) {
-      alert('अधिकतम 7 स्लाइडर फोटो ही जोड़े जा सकते हैं।');
+      showAdminToast('error', 'अधिकतम 7 स्लाइडर फोटो ही जोड़े जा सकते हैं।');
       return;
     }
     const newSlide: HomeSliderPhoto = {
@@ -294,7 +304,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         },
       }));
     } catch {
-      alert('फोटो अपलोड में समस्या आई।');
+      showAdminToast('error', 'फोटो अपलोड में समस्या आई।');
     }
   };
 
@@ -314,7 +324,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         },
       }));
     } catch {
-      alert('फोटो अपलोड में समस्या आई।');
+      showAdminToast('error', 'फोटो अपलोड में समस्या आई।');
     }
   };
 
@@ -636,16 +646,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  // Fetch Users (with auto local-cache & incomplete-snapshot non-destructive merge)
+  // Fetch Users (with auto local-cache & missing-snapshot non-destructive merge)
   const fetchAdminUsers = async (silent = false) => {
     if (!silent) setIsLoadingUsers(true);
     try {
       const cached = api.getCachedLocalUsers();
-      const incompleteUserSnapshots = api
+      const cachedIds = new Set(cached.map((u) => u.memberId.trim().toUpperCase()));
+      const missingIncompleteSnapshots = api
         .getIncompleteRegistrations()
         .map((r) => r.user)
-        .filter((u): u is User => Boolean(u && u.memberId));
-      const combinedLocal = [...cached, ...incompleteUserSnapshots];
+        .filter((u): u is User => Boolean(u && u.memberId && !cachedIds.has(u.memberId.trim().toUpperCase())));
+      const combinedLocal = [...cached, ...missingIncompleteSnapshots];
       if (combinedLocal.length > 0) {
         await api.cloudMerge({ users: combinedLocal }).catch(() => {});
       }
@@ -675,19 +686,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
       if (data?.success && data.user) {
         setUsers((prev) =>
-          prev.map((u) => (u.memberId === memberId ? data.user : u))
+          prev.map((u) => (u.memberId.toUpperCase() === memberId.toUpperCase() ? data.user : u))
         );
-        if (selectedUserAudit && selectedUserAudit.user.memberId === memberId) {
+        if (selectedUserAudit && selectedUserAudit.user.memberId.toUpperCase() === memberId.toUpperCase()) {
           setSelectedUserAudit((prev) => (prev ? { ...prev, user: data.user } : null));
         }
         fetchAuditLogsData(true);
         setRejectingUser(null);
         setRejectReason('');
       } else {
-        alert(data?.message || 'स्टेटस अपडेट करने में समस्या आई।');
+        showAdminToast('error', data?.message || 'स्टेटस अपडेट करने में समस्या आई।');
       }
     } catch {
-      alert('स्टेटस अपडेट करने में समस्या आई।');
+      showAdminToast('error', 'स्टेटस अपडेट करने में समस्या आई।');
     }
   };
 
@@ -719,8 +730,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         setSettingsSuccess('सभी सेटिंग्स सफलतापूर्वक अपडेट हो गईं!');
         setTimeout(() => setSettingsSuccess(''), 2500);
       }
-    } catch (err) {
-      alert('सेटिंग्स सहेजने में समस्या आई।');
+    } catch {
+      showAdminToast('error', 'सेटिंग्स सहेजने में समस्या आई।');
     } finally {
       setIsSavingSettings(false);
     }
@@ -785,8 +796,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         fetchAllMessages();
         setTimeout(() => setMsgSuccess(''), 3000);
       }
-    } catch (err) {
-      alert('संदेश भेजने में त्रुटि आई।');
+    } catch {
+      showAdminToast('error', 'संदेश भेजने में त्रुटि आई।');
     } finally {
       setIsSendingMsg(false);
     }
@@ -795,7 +806,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   // Admin Direct Password Reset
   const handleAdminResetPassword = async (memberId: string) => {
     if (!adminResetPasswordInput || adminResetPasswordInput.length < 6) {
-      alert('कृपया न्यूनतम 6 अक्षरों का नया पासवर्ड दर्ज करें।');
+      showAdminToast('error', 'कृपया न्यूनतम 6 अक्षरों का नया पासवर्ड दर्ज करें।');
       return;
     }
     setIsAdminResettingPwd(true);
@@ -812,10 +823,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         setAdminResetPasswordInput('');
         setTimeout(() => setAdminResetSuccess(''), 3000);
       } else {
-        alert(res.message || 'पासवर्ड रीसेट असफल रहा।');
+        showAdminToast('error', res.message || 'पासवर्ड रीसेट असफल रहा।');
       }
-    } catch (e) {
-      alert('पासवर्ड रीसेट करने में समस्या आई।');
+    } catch {
+      showAdminToast('error', 'पासवर्ड रीसेट करने में समस्या आई।');
     } finally {
       setIsAdminResettingPwd(false);
     }
@@ -866,6 +877,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             <X className="w-5 h-5" />
           </button>
         </div>
+
+        {adminToast && (
+          <div
+            className={`px-4 py-2 text-xs font-bold flex items-center justify-between gap-2 shrink-0 border-b ${
+              adminToast.type === 'error'
+                ? 'bg-rose-50 text-rose-800 border-rose-200'
+                : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+            }`}
+          >
+            <span className="flex items-center gap-1.5">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              {adminToast.text}
+            </span>
+            <button
+              type="button"
+              onClick={() => setAdminToast(null)}
+              className="p-0.5 rounded hover:bg-black/5"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         {/* Not Logged In View - Masked Security Password Prompt */}
         {!isAuthenticated ? (
@@ -1533,19 +1566,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                               <button
                                 type="button"
                                 onClick={() => {
-                                  const url = prompt('फोटो URL दर्ज करें:', settingsForm.leaderProfiles?.founder?.dp || '');
-                                  if (url !== null) {
-                                    setSettingsForm((prev) => ({
-                                      ...prev,
-                                      leaderProfiles: {
-                                        founder: {
-                                          ...(prev.leaderProfiles?.founder || defaultLeaderProfiles.founder),
-                                          dp: url.trim(),
-                                        },
-                                        support: prev.leaderProfiles?.support || defaultLeaderProfiles.support,
-                                      },
-                                    }));
-                                  }
+                                  founderDpUrlInputRef.current?.focus();
+                                  founderDpUrlInputRef.current?.select();
                                 }}
                                 className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-[11px] font-bold transition-all"
                               >
@@ -1564,6 +1586,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             फोटो लिंक / Image URL:
                           </label>
                           <input
+                            ref={founderDpUrlInputRef}
                             type="text"
                             value={settingsForm.leaderProfiles?.founder?.dp || ''}
                             placeholder="https://... या ऊपर दिए गए बटन से अपलोड करें"
@@ -1726,19 +1749,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                               <button
                                 type="button"
                                 onClick={() => {
-                                  const url = prompt('फोटो URL दर्ज करें:', settingsForm.leaderProfiles?.support?.dp || '');
-                                  if (url !== null) {
-                                    setSettingsForm((prev) => ({
-                                      ...prev,
-                                      leaderProfiles: {
-                                        founder: prev.leaderProfiles?.founder || defaultLeaderProfiles.founder,
-                                        support: {
-                                          ...(prev.leaderProfiles?.support || defaultLeaderProfiles.support),
-                                          dp: url.trim(),
-                                        },
-                                      },
-                                    }));
-                                  }
+                                  supportDpUrlInputRef.current?.focus();
+                                  supportDpUrlInputRef.current?.select();
                                 }}
                                 className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-[11px] font-bold transition-all"
                               >
@@ -1757,6 +1769,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             फोटो लिंक / Image URL:
                           </label>
                           <input
+                            ref={supportDpUrlInputRef}
                             type="text"
                             value={settingsForm.leaderProfiles?.support?.dp || ''}
                             placeholder="https://... या ऊपर दिए गए बटन से अपलोड करें"

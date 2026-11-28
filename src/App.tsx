@@ -246,13 +246,24 @@ export default function App() {
     const cachedUsers = api.getCachedLocalUsers();
 
     const restore = async () => {
-      // 1. Explicitly check localStorage for any incomplete or un-synced registrations
-      const incompleteItems = api.getIncompleteRegistrations(savedMemberId || undefined);
+      // 1. Ensure any locally saved snapshots are safely preserved inside local users list
+      api.ensureIncompleteUsersCached();
+      let incompleteItems = api.getIncompleteRegistrations(savedMemberId || undefined);
 
-      // Non-destructively merge locally cached registrations first so Express container has them
-      if (cachedUsers.length > 0) {
-        await api.cloudMerge({ users: cachedUsers }).catch(() => {});
+      // 2. Check if live backend server is reachable and auto-sync silently
+      const health = await api.checkServerConnection();
+      if (health.connected) {
+        if (cachedUsers.length > 0) {
+          await api.cloudMerge({ users: cachedUsers }).catch(() => {});
+        }
+        if (incompleteItems.length > 0) {
+          await api.retryIncompleteRegistrations().catch(() => {});
+          incompleteItems = api.getIncompleteRegistrations(savedMemberId || undefined);
+        }
       }
+
+      const unsavedRawItems = incompleteItems.filter((i) => !i.user || !i.user.memberId);
+      const dismissedThisSession = sessionStorage.getItem('emo_sync_prompt_dismissed') === '1';
 
       if (savedMemberId) {
         if (savedSessionId) {
@@ -269,11 +280,11 @@ export default function App() {
             if (data.user.verificationStatus === 'rejected') {
               setRejectionPopupUser(data.user);
             }
-            if (incompleteItems.length > 0) {
-              setPendingSyncPrompt({ items: incompleteItems, cachedUser: data.user });
+            if (unsavedRawItems.length > 0 && !dismissedThisSession) {
+              setPendingSyncPrompt({ items: unsavedRawItems, cachedUser: data.user });
             }
           } else {
-            // Do NOT silently log out if local cache or incomplete registration exists — prompt user to retry sync!
+            // Do NOT silently log out if local cache or incomplete registration exists — keep user signed in & prompt retry
             const cachedMatch = cachedUsers.find(
               (u) => u.memberId.toUpperCase() === savedMemberId.toUpperCase()
             );
@@ -284,14 +295,16 @@ export default function App() {
                   setRejectionPopupUser(cachedMatch);
                 }
               }
-              setPendingSyncPrompt({ items: incompleteItems, cachedUser: cachedMatch || null });
+              if (!dismissedThisSession && (unsavedRawItems.length > 0 || !cachedMatch)) {
+                setPendingSyncPrompt({ items: incompleteItems, cachedUser: cachedMatch || null });
+              }
             } else {
               localStorage.removeItem('emo_active_member_id');
               localStorage.removeItem('emo_active_session_id');
             }
           }
         } catch {
-          // On network error keep user from cache & show retry sync prompt if pending
+          // On network error keep user from cache & show retry sync prompt only if unsaved raw items remain
           const cachedMatch = cachedUsers.find(
             (u) => u.memberId.toUpperCase() === savedMemberId.toUpperCase()
           );
@@ -301,12 +314,12 @@ export default function App() {
               setRejectionPopupUser(cachedMatch);
             }
           }
-          if (incompleteItems.length > 0 || cachedMatch) {
-            setPendingSyncPrompt({ items: incompleteItems, cachedUser: cachedMatch || null });
+          if (!dismissedThisSession && unsavedRawItems.length > 0) {
+            setPendingSyncPrompt({ items: unsavedRawItems, cachedUser: cachedMatch || null });
           }
         }
-      } else if (incompleteItems.length > 0) {
-        setPendingSyncPrompt({ items: incompleteItems, cachedUser: null });
+      } else if (!dismissedThisSession && unsavedRawItems.length > 0) {
+        setPendingSyncPrompt({ items: unsavedRawItems, cachedUser: null });
       }
     };
     restore();
@@ -1239,7 +1252,10 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setPendingSyncPrompt(null)}
+                  onClick={() => {
+                    sessionStorage.setItem('emo_sync_prompt_dismissed', '1');
+                    setPendingSyncPrompt(null);
+                  }}
                   className="py-2.5 px-4 border border-slate-300 text-slate-700 font-bold rounded-xl hover:bg-slate-50"
                 >
                   बाद में
