@@ -44,9 +44,6 @@ import { LegalCompanyModal, PolicyTabType } from './components/LegalCompanyModal
 import { HomeSliderPopup } from './components/HomeSliderPopup';
 import { SponsorJoinMemberModal } from './components/SponsorJoinMemberModal';
 import { api } from './services/api';
-import { onAuthStateChanged } from 'firebase/auth';
-import { auth } from './firebase';
-import { saveMemberToCloud } from './services/firebaseSync';
 
 const DEFAULT_FORCE_LOGOUT_WARNING =
   'आपका अकाउंट किसी नए डिवाइस पर लॉगिन होने के कारण इस डिवाइस से सुरक्षित रूप से लॉगआउट कर दिया गया है। यदि यह लॉगिन आपने ही किया है तो चिंता की कोई बात नहीं है; अन्यथा तुरंत अपना पासवर्ड बदलें। अपना पासवर्ड, OTP या PIN किसी के साथ साझा न करें — आधिकारिक टीम Admin या किसी भी अधिकारी या आधिकारिक HELP LINE पर भी नहीं। अपनी गोपनीयता अपने हाथ में सुरक्षित रखें।';
@@ -318,20 +315,6 @@ export default function App() {
       }
     }
   }, []);
-
-  // Auto-mirror active user to Firestore whenever verified Firebase Auth user is present
-  useEffect(() => {
-    if (!currentUser) return;
-    if (auth.currentUser?.emailVerified) {
-      saveMemberToCloud(currentUser).catch(() => {});
-    }
-    const unsub = onAuthStateChanged(auth, (fbUser) => {
-      if (fbUser?.emailVerified && currentUser) {
-        saveMemberToCloud(currentUser).catch(() => {});
-      }
-    });
-    return () => unsub();
-  }, [currentUser?.memberId, currentUser?.name, currentUser?.verificationStatus, currentUser?.profilePic, currentUser?.avatarFrame]);
 
   // Single-Active-Device Realtime WebSocket Push + 6s Polling Fallback
   useEffect(() => {

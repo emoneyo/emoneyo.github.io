@@ -18,13 +18,10 @@ import {
   Sparkles,
   Eye,
   EyeOff,
-  Cloud,
 } from 'lucide-react';
 import { User } from '../types';
 import { EmoLogo, EmoneyOSpan } from './EmoLogo';
 import { api } from '../services/api';
-import { signInWithGoogle } from '../firebase';
-import { fetchOwnedCloudMembers } from '../services/firebaseSync';
 
 interface LoginModalProps {
   isOpen: boolean;
@@ -47,8 +44,6 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   const [password, setPassword] = useState<string>('');
   const [showPassword, setShowPassword] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState<boolean>(false);
-  const [isCloudLoading, setIsCloudLoading] = useState<boolean>(false);
-  const [cloudMembersList, setCloudMembersList] = useState<User[]>([]);
   const [errorMessage, setErrorMessage] = useState<string>('');
 
   // 1. Forgot ID Fields
@@ -107,65 +102,6 @@ export const LoginModal: React.FC<LoginModalProps> = ({
       os: osName,
       isCurrent: true,
     };
-  };
-
-  // Handle Google Firebase Cloud Recovery / Login
-  const handleGoogleCloudLogin = async () => {
-    setErrorMessage('');
-    setCloudMembersList([]);
-    setIsCloudLoading(true);
-    try {
-      await signInWithGoogle();
-      const ownedMembers = await fetchOwnedCloudMembers();
-      if (ownedMembers.length === 0) {
-        setErrorMessage(
-          'इस Google खाते से अभी कोई EmoneyO अकाउंट लिंक नहीं मिला। यदि आपका अकाउंट पहले से है तो मेंबर आईडी व पासवर्ड से लॉगिन करके डैशबोर्ड में Cloud Backup चालू करें।'
-        );
-        return;
-      }
-      if (ownedMembers.length === 1) {
-        const deviceInfo = buildDeviceInfo();
-        const restored = await api.cloudRestoreLogin(ownedMembers[0], deviceInfo);
-        if (restored?.success && restored.user) {
-          onLoginSuccess(restored.user);
-          onClose();
-        } else {
-          onLoginSuccess(ownedMembers[0]);
-          onClose();
-        }
-        return;
-      }
-      setCloudMembersList(ownedMembers);
-    } catch (err: any) {
-      setErrorMessage(
-        err?.code === 'auth/popup-closed-by-user'
-          ? 'Google लॉगिन विंडो बंद कर दी गई। कृपया पुनः प्रयास करें।'
-          : 'Google से खाता रिकवर करने में त्रुटि आई। कृपया पुनः प्रयास करें।'
-      );
-    } finally {
-      setIsCloudLoading(false);
-    }
-  };
-
-  const handleSelectCloudMember = async (member: User) => {
-    setIsCloudLoading(true);
-    setErrorMessage('');
-    try {
-      const deviceInfo = buildDeviceInfo();
-      const restored = await api.cloudRestoreLogin(member, deviceInfo);
-      if (restored?.success && restored.user) {
-        onLoginSuccess(restored.user);
-        onClose();
-      } else {
-        onLoginSuccess(member);
-        onClose();
-      }
-    } catch {
-      onLoginSuccess(member);
-      onClose();
-    } finally {
-      setIsCloudLoading(false);
-    }
   };
 
   // Handle Standard Login
@@ -449,7 +385,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
 
               <button
                 type="submit"
-                disabled={isLoading || isCloudLoading}
+                disabled={isLoading}
                 className="w-full py-3.5 px-4 rounded-xl font-black text-xs sm:text-sm text-white bg-blue-600 hover:bg-blue-700 shadow-md shadow-blue-500/25 active:scale-95 transition-all disabled:opacity-50 flex items-center justify-center gap-2"
               >
                 <LogIn className="w-4 h-4" />
@@ -457,51 +393,6 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                   <span>{isLoading ? 'सत्यापित किया जा रहा है...' : 'डैशबोर्ड में प्रवेश करें'}</span>
                 </span>
               </button>
-
-              {/* Google Firebase Cloud Recovery & Login */}
-              <div className="pt-2 space-y-2 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={handleGoogleCloudLogin}
-                  disabled={isCloudLoading || isLoading}
-                  className="w-full py-2.5 px-3 rounded-xl font-extrabold text-xs text-slate-800 bg-slate-50 hover:bg-slate-100 border border-slate-300 shadow-2xs transition-all active:scale-95 disabled:opacity-50 flex items-center justify-center gap-2"
-                >
-                  <Cloud className="w-4 h-4 text-blue-600 shrink-0" />
-                  <span>
-                    {isCloudLoading
-                      ? 'Firebase Cloud से खाता खोज रहे हैं...'
-                      : 'Google से लॉगिन / मिसिंग अकाउंट रिकवर करें'}
-                  </span>
-                </button>
-
-                {cloudMembersList.length > 1 && (
-                  <div className="p-3 bg-blue-50 border border-blue-200 rounded-2xl space-y-2">
-                    <p className="text-[11px] font-black text-blue-900">
-                      आपके Google खाते से जुड़े {cloudMembersList.length} अकाउंट मिले — चुनें:
-                    </p>
-                    <div className="space-y-1.5 max-h-40 overflow-y-auto">
-                      {cloudMembersList.map((m) => (
-                        <button
-                          key={m.memberId}
-                          type="button"
-                          onClick={() => handleSelectCloudMember(m)}
-                          className="w-full p-2 bg-white hover:bg-blue-100 border border-blue-200 rounded-xl flex items-center justify-between text-left transition-colors"
-                        >
-                          <div className="min-w-0">
-                            <p className="text-xs font-black text-slate-900 truncate">{m.name}</p>
-                            <p className="text-[10px] font-mono text-blue-700 font-bold">
-                              {m.memberId} • ₹{m.planAmount}
-                            </p>
-                          </div>
-                          <span className="text-[10px] font-black bg-blue-600 text-white px-2 py-1 rounded-lg shrink-0">
-                            लॉगिन
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
 
               <div className="pt-2 text-center border-t border-slate-100">
                 <p className="text-xs text-slate-600">

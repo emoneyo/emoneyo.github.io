@@ -91,6 +91,86 @@ function writeSeparatedMemberVaults(user: UserRecord): void {
   }
 }
 
+function rehydrateMissingUsersFromVaults(users: UserRecord[]): boolean {
+  let added = false;
+  try {
+    if (!fs.existsSync(VAULTS_ROOT)) return false;
+    const dirs = fs.readdirSync(VAULTS_ROOT, { withFileTypes: true }).filter((d) => d.isDirectory());
+    const existingIds = new Set(users.map((u) => String(u.memberId || '').toUpperCase()));
+    for (const dir of dirs) {
+      const upperId = dir.name.toUpperCase();
+      if (existingIds.has(upperId)) continue;
+      const memberDir = path.resolve(VAULTS_ROOT, dir.name);
+      const idPath = path.join(memberDir, 'identity.json');
+      if (!fs.existsSync(idPath)) continue;
+      try {
+        const identity = JSON.parse(fs.readFileSync(idPath, 'utf-8'));
+        const payPath = path.join(memberDir, 'payments.json');
+        const secPath = path.join(memberDir, 'security.json');
+        const devPath = path.join(memberDir, 'devices.json');
+        const payments = fs.existsSync(payPath) ? JSON.parse(fs.readFileSync(payPath, 'utf-8')) : {};
+        const security = fs.existsSync(secPath) ? JSON.parse(fs.readFileSync(secPath, 'utf-8')) : {};
+        const devices = fs.existsSync(devPath) ? JSON.parse(fs.readFileSync(devPath, 'utf-8')) : {};
+        const restored: UserRecord = {
+          memberId: identity.memberId || upperId,
+          username: identity.username || upperId.toLowerCase(),
+          name: identity.name || upperId,
+          email: identity.email || '',
+          phone: identity.phone || '',
+          password: security.password || 'Password@123',
+          bio: identity.bio || '',
+          coverTheme: identity.coverTheme || 'from-blue-700 via-indigo-700 to-purple-800',
+          paymentAddress: payments.paymentAddress || '',
+          accountHolderType: payments.accountHolderType || 'self',
+          planId: payments.planId || 'normal_10',
+          planName: payments.planName || 'EmoneyO Normal Starter (₹10)',
+          planAmount: payments.planAmount || 10,
+          sponsorId: identity.sponsorId || 'EMO10ADMIN01',
+          sponsorName: identity.sponsorName || 'EmoneyO Official Head Office',
+          profilePic: identity.profilePic || '',
+          personalQrLink: identity.personalQrLink || '',
+          avatarFrame: identity.avatarFrame || 'rainbow_vortex',
+          privacySettings: identity.privacySettings || { hidePhone: false, hidePayment: false, hideEmail: false, hideSponsor: false },
+          activeDevices: Array.isArray(devices.activeDevices) ? devices.activeDevices : [],
+          activeSessionId: devices.activeSessionId || '',
+          mustUpdatePassword: Boolean(security.mustUpdatePassword),
+          registeredBySponsor: Boolean(security.registeredBySponsor),
+          friends: Array.isArray(identity.friends) ? identity.friends : [],
+          friendRequestsSent: [],
+          friendRequestsReceived: [],
+          profileViewsCount: typeof identity.profileViewsCount === 'number' ? identity.profileViewsCount : 0,
+          profileViewers: [],
+          paymentScreenshot: payments.paymentScreenshot || '',
+          verificationStatus: payments.verificationStatus || 'pending',
+          rejectionReason: payments.rejectionReason || undefined,
+          canShareReferral: Boolean(payments.canShareReferral),
+          registrationDate: identity.registrationDate || new Date().toISOString(),
+          securityQuestion: security.securityQuestion || 'पसंदीदा शहर या स्कूल का नाम',
+          securityAnswer: security.securityAnswer || 'delhi',
+          editHistory: Array.isArray(security.editHistory) ? security.editHistory : [],
+          originalRegistration: security.originalRegistration || {
+            name: identity.name || upperId,
+            email: identity.email || '',
+            phone: identity.phone || '',
+            paymentAddress: payments.paymentAddress || '',
+            planId: payments.planId || 'normal_10',
+            sponsorId: identity.sponsorId || 'EMO10ADMIN01',
+            date: identity.registrationDate || new Date().toISOString(),
+          },
+        };
+        users.push(restored);
+        existingIds.add(upperId);
+        added = true;
+      } catch {
+        // skip malformed vault dir
+      }
+    }
+  } catch (err) {
+    console.error('Error rehydrating vaults:', err);
+  }
+  return added;
+}
+
 export const FORCE_LOGOUT_WARNING =
   'आपके नए डिवाइस में लॉगिन होने की वजह से वर्तमान डिवाइस से लॉग आउट हुआ है। अगर आप ही थे तो कोई बात नहीं, अन्यथा अपना पासवर्ड बदलें और अपना पासवर्ड किसी के साथ भी शेयर न करें — ऑफिशियल टीम, एडमिन या किसी अधिकारी के साथ भी नहीं। अपनी प्राइवेसी अपने हाथ में सुरक्षित रखें। ऑफिशियल हेल्पलाइन (HELP LINE) पर भी कोई OTP, पिन या पासवर्ड बिल्कुल शेयर न करें।';
 
@@ -526,6 +606,9 @@ function readDb(): DatabaseSchema {
       if (typeof u.profileViewsCount !== 'number') u.profileViewsCount = 0;
       if (!Array.isArray(u.profileViewers)) u.profileViewers = [];
     });
+    if (rehydrateMissingUsersFromVaults(parsed.users)) {
+      mutated = true;
+    }
     if (mutated) {
       fs.writeFileSync(DATA_FILE, JSON.stringify(parsed, null, 2), 'utf-8');
     }
@@ -1314,6 +1397,7 @@ async function startServer() {
         newValue: 'Private Member Password Updated',
       });
       writeDb(db);
+      writeSeparatedMemberVaults(user);
 
       res.json({
         success: true,
@@ -1344,6 +1428,7 @@ async function startServer() {
       const prevSession = user.activeSessionId;
       user.activeSessionId = newSessionId;
       writeDb(db);
+      writeSeparatedMemberVaults(user);
 
       if (prevSession) {
         sendToMemberSockets(user.memberId, {
@@ -1428,6 +1513,7 @@ async function startServer() {
         user.mustUpdatePassword = false;
         user.activeSessionId = `sess-${Date.now()}`;
         writeDb(db);
+        writeSeparatedMemberVaults(user);
         return res.json({ success: true, message: 'नया पासवर्ड सफलतापूर्वक सेट हो गया है!', memberId: user.memberId });
       } else {
         if (!identifier || !securityAnswer) {
@@ -1450,6 +1536,7 @@ async function startServer() {
         user.mustUpdatePassword = false;
         user.activeSessionId = `sess-${Date.now()}`;
         writeDb(db);
+        writeSeparatedMemberVaults(user);
         return res.json({ success: true, message: 'आपका नया पासवर्ड सेट हो गया है!', memberId: user.memberId });
       }
     } catch (err: any) {
@@ -1497,6 +1584,7 @@ async function startServer() {
         newValue: clean,
       });
       writeDb(db);
+      writeSeparatedMemberVaults(db.users[idx]);
       res.json({ success: true, message: `यूजरनेम @${clean} सफलतापूर्वक सेट हो गया!`, user: sanitizeUser(db.users[idx]) });
     } catch (err: any) {
       res.status(500).json({ success: false, message: err.message });
@@ -1597,6 +1685,7 @@ async function startServer() {
       user.editHistory = editHistory;
       db.users[userIndex] = user;
       writeDb(db);
+      writeSeparatedMemberVaults(user);
 
       res.json({ success: true, message: 'प्रोफ़ाइल सफलतापूर्वक अपडेट हो गई!', user: sanitizeUser(user) });
     } catch (err: any) {

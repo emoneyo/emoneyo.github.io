@@ -11,13 +11,10 @@ import {
   Check,
   KeyRound,
   CreditCard,
-  Cloud,
 } from 'lucide-react';
-import { onAuthStateChanged } from 'firebase/auth';
 import { User, PlanService, AvatarFrameType } from '../types';
 import { ALL_AVATAR_FRAMES } from './LiveAvatarFrame';
 import { api } from '../services/api';
-import { auth, signInWithGoogle } from '../firebase';
 import { readFileAsCompressedDataUrl } from '../utils/imageCompress';
 
 interface SponsorJoinMemberModalProps {
@@ -56,21 +53,12 @@ export const SponsorJoinMemberModal: React.FC<SponsorJoinMemberModalProps> = ({
   const [errorMsg, setErrorMsg] = useState('');
   const [createdMember, setCreatedMember] = useState<any>(null);
   const [copiedCreds, setCopiedCreds] = useState(false);
-  const [cloudUserEmail, setCloudUserEmail] = useState<string>(auth.currentUser?.emailVerified ? auth.currentUser.email || '' : '');
-  const [isLinkingCloud, setIsLinkingCloud] = useState(false);
 
   const screenshotInputRef = useRef<HTMLInputElement | null>(null);
 
   React.useEffect(() => {
     if (preSelectedPlanId) setPlanId(preSelectedPlanId);
   }, [preSelectedPlanId, isOpen]);
-
-  React.useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (u) => {
-      setCloudUserEmail(u?.emailVerified ? u.email || '' : '');
-    });
-    return () => unsub();
-  }, []);
 
   if (!isOpen) return null;
 
@@ -88,18 +76,6 @@ export const SponsorJoinMemberModal: React.FC<SponsorJoinMemberModalProps> = ({
       setPaymentScreenshot(compressed);
     } catch {
       alert('स्क्रीनशॉट प्रोसेस करने में समस्या आई।');
-    }
-  };
-
-  const handleLinkCloudForSponsor = async () => {
-    setIsLinkingCloud(true);
-    try {
-      const fbUser = await signInWithGoogle();
-      setCloudUserEmail(fbUser.emailVerified ? fbUser.email || '' : '');
-    } catch {
-      // ignore cancelled popup
-    } finally {
-      setIsLinkingCloud(false);
     }
   };
 
@@ -256,34 +232,6 @@ export const SponsorJoinMemberModal: React.FC<SponsorJoinMemberModalProps> = ({
                   </span>
                 </div>
                 <Lock className="w-4 h-4 text-blue-600 shrink-0" />
-              </div>
-
-              {/* Cloud Sync Indicator for Sponsor-Joined Member */}
-              <div
-                className={`rounded-2xl p-2.5 border text-[11px] flex items-center justify-between gap-2 ${
-                  cloudUserEmail
-                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                    : 'bg-amber-50 border-amber-300 text-amber-950'
-                }`}
-              >
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <Cloud className={`w-3.5 h-3.5 shrink-0 ${cloudUserEmail ? 'text-emerald-600' : 'text-amber-600'}`} />
-                  <span className="font-bold truncate">
-                    {cloudUserEmail
-                      ? `Cloud सिंक चालू (${cloudUserEmail})`
-                      : 'नए मेंबर को Firebase पर सेव करने हेतु Google लिंक करें'}
-                  </span>
-                </div>
-                {!cloudUserEmail && (
-                  <button
-                    type="button"
-                    onClick={handleLinkCloudForSponsor}
-                    disabled={isLinkingCloud}
-                    className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white font-black text-[10px] rounded-lg shrink-0"
-                  >
-                    {isLinkingCloud ? '...' : 'Google लिंक करें'}
-                  </button>
-                )}
               </div>
 
               {errorMsg && (

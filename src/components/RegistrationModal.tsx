@@ -14,15 +14,12 @@ import {
   QrCode,
   Sparkles,
   Lock,
-  Cloud,
 } from 'lucide-react';
-import { onAuthStateChanged } from 'firebase/auth';
 import { PlanService, User, AvatarFrameType } from '../types';
 import { AvatarCropper } from './AvatarCropper';
 import { EmoLogo, EmoneyOSpan } from './EmoLogo';
 import { LiveAvatarFrame, ALL_AVATAR_FRAMES } from './LiveAvatarFrame';
 import { api } from '../services/api';
-import { auth, signInWithGoogle } from '../firebase';
 import { readFileAsCompressedDataUrl } from '../utils/imageCompress';
 
 interface RegistrationModalProps {
@@ -78,9 +75,6 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string>('');
   const [copiedUpi, setCopiedUpi] = useState<boolean>(false);
-  const [cloudUserEmail, setCloudUserEmail] = useState<string>(auth.currentUser?.email || '');
-  const [isLinkingCloud, setIsLinkingCloud] = useState<boolean>(false);
-  const [showCloudPromptStep, setShowCloudPromptStep] = useState<boolean>(false);
 
   // Selected plan object
   const selectedPlan = services.find((s) => s.id === planId) || services[0];
@@ -89,28 +83,6 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
   useEffect(() => {
     if (preSelectedPlanId) setPlanId(preSelectedPlanId);
   }, [preSelectedPlanId]);
-
-  // Listen to Firebase Auth state for instant Cloud Backup binding
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (u) => {
-      setCloudUserEmail(u?.emailVerified ? u.email || '' : '');
-    });
-    return () => unsub();
-  }, []);
-
-  const handleLinkCloudBackup = async () => {
-    setIsLinkingCloud(true);
-    try {
-      const fbUser = await signInWithGoogle();
-      setCloudUserEmail(fbUser.email || '');
-      if (!email.trim() && fbUser.email) setEmail(fbUser.email);
-      if (!name.trim() && fbUser.displayName) setName(fbUser.displayName);
-    } catch {
-      // Ignore if cancelled
-    } finally {
-      setIsLinkingCloud(false);
-    }
-  };
 
   // Update sponsor if prop changes
   useEffect(() => {
@@ -239,7 +211,6 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
       });
 
       if (data.success && data.user) {
-        setShowCloudPromptStep(false);
         onRegisterSuccess(data.user);
         onClose();
       } else {
@@ -252,7 +223,7 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
     }
   };
 
-  // Handle Form Submission (tries 1-tap Google Cloud Verification first so Admin sees it live)
+  // Handle Form Submission
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage('');
@@ -272,24 +243,6 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
     if (!paymentScreenshot) {
       setErrorMessage('पेमेंट स्क्रीनशॉट अपलोड करना अनिवार्य है। बिना पेमेंट स्क्रीनशॉट रजिस्ट्रेशन स्वीकार नहीं किया जाएगा।');
       return;
-    }
-
-    if (!auth.currentUser?.emailVerified && !showCloudPromptStep) {
-      setIsLinkingCloud(true);
-      try {
-        const fbUser = await signInWithGoogle();
-        if (fbUser?.emailVerified) {
-          setCloudUserEmail(fbUser.email || '');
-          await submitRegistrationNow();
-          return;
-        }
-      } catch {
-        // User cancelled or popup blocked -> show guided fallback choice instead of blocking forever
-        setShowCloudPromptStep(true);
-        return;
-      } finally {
-        setIsLinkingCloud(false);
-      }
     }
 
     await submitRegistrationNow();
@@ -330,44 +283,6 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
               <span>{errorMessage}</span>
             </div>
           )}
-
-          {/* 0. Firebase Zero-Data-Loss Cloud Verification */}
-          <div
-            className={`rounded-2xl p-3 border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
-              cloudUserEmail
-                ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
-                : 'bg-amber-50 border-amber-300 text-amber-950'
-            }`}
-          >
-            <div className="flex items-start gap-2 min-w-0">
-              <Cloud
-                className={`w-4 h-4 shrink-0 mt-0.5 ${
-                  cloudUserEmail ? 'text-emerald-600' : 'text-amber-600'
-                }`}
-              />
-              <div className="text-[11px] leading-snug">
-                {cloudUserEmail ? (
-                  <p className="font-bold">
-                    ✅ Firebase Cloud Backup सक्रिय ({cloudUserEmail}) — आपका डेटा कभी डिलीट या मिस नहीं होगा।
-                  </p>
-                ) : (
-                  <p className="font-semibold">
-                    <strong>स्टेप 1 (जरूरी):</strong> Google से Cloud Verify करें ताकि Admin तुरंत आपका फॉर्म देख व वेरीफाई कर सके।
-                  </p>
-                )}
-              </div>
-            </div>
-            {!cloudUserEmail && (
-              <button
-                type="button"
-                onClick={handleLinkCloudBackup}
-                disabled={isLinkingCloud}
-                className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-black rounded-xl shrink-0 shadow-xs transition-all active:scale-95 disabled:opacity-50"
-              >
-                {isLinkingCloud ? 'लिंक हो रहा है...' : 'Google Cloud Verify करें'}
-              </button>
-            )}
-          </div>
 
           {/* 1. Sponsor Details Section */}
           <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 space-y-2">
@@ -810,55 +725,14 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
             </div>
           </div>
 
-          {/* Guided Firebase Cloud Sync Choice if Google popup was skipped/blocked */}
-          {showCloudPromptStep && !cloudUserEmail && (
-            <div className="bg-amber-50 border-2 border-amber-400 rounded-2xl p-3.5 space-y-2.5">
-              <p className="text-xs font-black text-amber-950 flex items-center gap-1.5">
-                <Cloud className="w-4 h-4 text-amber-600 shrink-0" />
-                <span>अकाउंट को Admin Panel व सभी डिवाइस पर लाइव सेव करने के लिए Google Verify चुनें:</span>
-              </p>
-              <div className="flex flex-col gap-2">
-                <button
-                  type="button"
-                  disabled={isLinkingCloud || isSubmitting}
-                  onClick={async () => {
-                    setIsLinkingCloud(true);
-                    try {
-                      const fbUser = await signInWithGoogle();
-                      if (fbUser?.emailVerified) {
-                        setCloudUserEmail(fbUser.email || '');
-                        await submitRegistrationNow();
-                      }
-                    } catch {
-                      setErrorMessage('Google साइन-इन पूरा नहीं हुआ। आप चाहें तो नीचे वाले बटन से अभी सबमिट कर सकते हैं।');
-                    } finally {
-                      setIsLinkingCloud(false);
-                    }
-                  }}
-                  className="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs rounded-xl shadow-sm active:scale-98 disabled:opacity-50"
-                >
-                  {isLinkingCloud ? 'Google Verify हो रहा है...' : '☁️ Google Verify के साथ सबमिट करें (Admin Panel पर तुरंत दिखेगा)'}
-                </button>
-                <button
-                  type="button"
-                  disabled={isSubmitting || isLinkingCloud}
-                  onClick={() => submitRegistrationNow()}
-                  className="w-full py-2 px-4 bg-white hover:bg-amber-100 border border-amber-300 text-amber-900 font-bold text-[11px] rounded-xl"
-                >
-                  📱 बिना Google के अभी सबमिट करें (केवल इस ब्राउज़र/सर्वर पर)
-                </button>
-              </div>
-            </div>
-          )}
-
           {/* Submit Button */}
           <button
             type="submit"
-            disabled={isSubmitting || isLinkingCloud}
+            disabled={isSubmitting}
             className="w-full py-3.5 px-6 rounded-2xl font-black text-sm text-white bg-gradient-to-r from-blue-600 via-blue-700 to-indigo-700 hover:from-blue-700 hover:to-indigo-800 shadow-xl shadow-blue-500/25 active:scale-98 transition-all disabled:opacity-50 flex items-center justify-center gap-2"
           >
-            {isSubmitting || isLinkingCloud ? (
-              <span>{isLinkingCloud ? 'Google Cloud सत्यापन हो रहा है...' : 'रजिस्ट्रेशन एवं स्क्रीनशॉट सबमिट हो रहा है...'}</span>
+            {isSubmitting ? (
+              <span>रजिस्ट्रेशन एवं स्क्रीनशॉट सबमिट हो रहा है...</span>
             ) : (
               <>
                 <Sparkles className="w-4 h-4 text-amber-300" />

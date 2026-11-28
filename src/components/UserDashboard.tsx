@@ -48,17 +48,13 @@ import {
   UserPlus,
   Heart,
   Shield,
-  Cloud,
 } from 'lucide-react';
-import { onAuthStateChanged } from 'firebase/auth';
 import { User, ReferralMember, ChatMessage, DeviceSession, AvatarFrameType } from '../types';
 import { AvatarCropper } from './AvatarCropper';
 import { EmoLogo, EmoneyOSpan } from './EmoLogo';
 import { LiveAvatarFrame, ALL_AVATAR_FRAMES } from './LiveAvatarFrame';
 import { IoisSocialHub } from './IoisSocialHub';
 import { api } from '../services/api';
-import { auth, signInWithGoogle } from '../firebase';
-import { saveMemberToCloud } from '../services/firebaseSync';
 
 interface UserDashboardProps {
   user: User;
@@ -123,13 +119,6 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
   // Multi-Device Security State
   const [isRevokingDevice, setIsRevokingDevice] = useState<boolean>(false);
   const [deviceSuccessMsg, setDeviceSuccessMsg] = useState<string>('');
-
-  // Firebase Cloud Backup State
-  const [cloudBackupEmail, setCloudBackupEmail] = useState<string>(
-    auth.currentUser?.emailVerified ? auth.currentUser.email || '' : ''
-  );
-  const [isSyncingCloud, setIsSyncingCloud] = useState<boolean>(false);
-  const [cloudBackupMsg, setCloudBackupMsg] = useState<string>('');
 
   // 3D Live Frame Modal & Selection (15 Ultra-Premium 3D Frames)
   const [showFrameModal, setShowFrameModal] = useState<boolean>(false);
@@ -302,35 +291,6 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
       api.markChatRead(user.memberId, 'user');
     }
   }, [activeTab, user.memberId]);
-
-  // Listen to Firebase Auth state & auto-mirror member profile to Firestore
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (fbUser) => {
-      if (fbUser && fbUser.emailVerified) {
-        setCloudBackupEmail(fbUser.email || '');
-        saveMemberToCloud(user).catch(() => {});
-      } else {
-        setCloudBackupEmail('');
-      }
-    });
-    return () => unsub();
-  }, [user.memberId]);
-
-  const handleActivateCloudBackup = async () => {
-    setIsSyncingCloud(true);
-    setCloudBackupMsg('');
-    try {
-      const fbUser = auth.currentUser?.emailVerified ? auth.currentUser : await signInWithGoogle();
-      setCloudBackupEmail(fbUser.email || '');
-      await saveMemberToCloud(user);
-      setCloudBackupMsg('आपका पूरा डेटा व प्रोफ़ाइल Firebase Cloud पर सुरक्षित सेव हो गया!');
-      setTimeout(() => setCloudBackupMsg(''), 3500);
-    } catch {
-      setCloudBackupMsg('Google Cloud सेव रद्द या विफल रहा। कृपया पुनः प्रयास करें।');
-    } finally {
-      setIsSyncingCloud(false);
-    }
-  };
 
   const copyReferralLink = () => {
     navigator.clipboard.writeText(referralUrl);
@@ -806,53 +766,6 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
         <p className="text-[11px] font-semibold text-rose-900 leading-relaxed">
           🔒 <strong>सुरक्षा चेतावनी:</strong> अपना पासवर्ड, OTP या PIN किसी के साथ भी साझा न करें — आधिकारिक Admin, टीम अधिकारी या आधिकारिक HELP LINE के साथ भी नहीं। यदि कोई नया डिवाइस लॉगिन करता है तो पुराना डिवाइस तुरंत लॉगआउट हो जाएगा।
         </p>
-      </div>
-
-      {/* ==================== FIREBASE CLOUD BACKUP BAR ==================== */}
-      <div
-        className={`mt-3 rounded-2xl p-3 border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-2xs ${
-          cloudBackupEmail
-            ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
-            : 'bg-amber-50 border-amber-300 text-amber-950'
-        }`}
-      >
-        <div className="flex items-start gap-2 min-w-0">
-          <Cloud
-            className={`w-4 h-4 shrink-0 mt-0.5 ${
-              cloudBackupEmail ? 'text-emerald-600' : 'text-amber-600'
-            }`}
-          />
-          <div className="text-[11px] leading-snug">
-            {cloudBackupEmail ? (
-              <p className="font-bold">
-                ☁️ Firebase Cloud Backup सक्रिय ({cloudBackupEmail}) — आपका अकाउंट डेटा हमेशा के लिए सुरक्षित है।
-              </p>
-            ) : (
-              <p className="font-semibold">
-                <strong>⚠️ आपका डेटा अभी Firebase Cloud से लिंक नहीं है:</strong> Admin वेरिफिकेशन और किसी भी डिवाइस से लॉगिन के लिए अभी 1-क्लिक में Google Cloud Backup चालू करें!
-              </p>
-            )}
-            {cloudBackupMsg && (
-              <p className="text-[10px] font-extrabold text-emerald-700 mt-0.5">{cloudBackupMsg}</p>
-            )}
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={handleActivateCloudBackup}
-          disabled={isSyncingCloud}
-          className={`px-3 py-1.5 rounded-xl text-[11px] font-black shrink-0 shadow-xs transition-all active:scale-95 disabled:opacity-50 ${
-            cloudBackupEmail
-              ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
-              : 'bg-indigo-600 hover:bg-indigo-700 text-white'
-          }`}
-        >
-          {isSyncingCloud
-            ? 'सिंक हो रहा है...'
-            : cloudBackupEmail
-            ? 'अभी Cloud Sync करें'
-            : 'Firebase Cloud Backup चालू करें'}
-        </button>
       </div>
 
       {/* ==================== AMAZON PAY STYLE QUICK ACTION TILES ==================== */}

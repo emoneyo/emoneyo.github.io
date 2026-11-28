@@ -44,7 +44,6 @@ import {
   Heart,
   Globe,
   Shield,
-  Cloud,
   Download,
   FileSpreadsheet,
   History,
@@ -68,12 +67,7 @@ import {
 import { EmoLogo, EmoneyOSpan } from './EmoLogo';
 import { LiveAvatarFrame, ALL_AVATAR_FRAMES } from './LiveAvatarFrame';
 import { api } from '../services/api';
-import { auth, signInWithGoogle, connectGoogleSheets, getSheetsAccessToken } from '../firebase';
-import {
-  fetchAllCloudDataForAdmin,
-  pushAllUsersToCloudAdmin,
-  isCurrentAuthAdmin,
-} from '../services/firebaseSync';
+import { auth, connectGoogleSheets, getSheetsAccessToken } from '../firebase';
 import {
   syncAllMembersToGoogleSheet,
   readGoogleSheetRows,
@@ -161,13 +155,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [selectedDmPairKey, setSelectedDmPairKey] = useState<string | null>(null);
   const [selectedMonitorGroupId, setSelectedMonitorGroupId] = useState<string | null>(null);
 
-  // Firebase Cloud 2-Way Union Sync & JSON Backup State
-  const [cloudAdminEmail, setCloudAdminEmail] = useState<string>(
-    isCurrentAuthAdmin() ? auth.currentUser?.email || 'newuserhelpline@gmail.com' : ''
-  );
-  const [isSyncingFirebase, setIsSyncingFirebase] = useState<boolean>(false);
-  const [firebaseSyncMsg, setFirebaseSyncMsg] = useState<string>('');
-  const [firebaseSyncErr, setFirebaseSyncErr] = useState<string>('');
+  // JSON Backup & Restore State
+  const [isSyncingBackup, setIsSyncingBackup] = useState<boolean>(false);
+  const [backupMsg, setBackupMsg] = useState<string>('');
+  const [backupErr, setBackupErr] = useState<string>('');
   const backupJsonInputRef = useRef<HTMLInputElement | null>(null);
 
   const defaultLeaderProfiles = {
@@ -360,8 +351,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  const isAutoSyncingRef = useRef<boolean>(false);
-
   const fetchAuditLogsData = async (silent = false) => {
     if (!silent) setIsLoadingAuditLogs(true);
     try {
@@ -473,6 +462,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         fetchAllMessages();
         if (adminActiveTab === 'users') {
           fetchAdminUsers(true);
+        } else if (adminActiveTab === 'sheets') {
+          fetchAdminUsers(true);
         } else if (adminActiveTab === 'iois_monitor') {
           fetchIoisMonitorData();
         } else if (adminActiveTab === 'audit_logs') {
@@ -483,89 +474,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   }, [isOpen, isAuthenticated, selectedChatUser, adminActiveTab]);
 
-  // Listen for Firebase Admin Auth state & keep sheets token synced in memory
+  // Keep Google Sheets in-memory token synchronized with Firebase auth session
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (fbUser) => {
-      if (fbUser?.emailVerified && fbUser.email?.toLowerCase() === 'newuserhelpline@gmail.com') {
-        setCloudAdminEmail(fbUser.email || 'newuserhelpline@gmail.com');
-      } else {
-        setCloudAdminEmail('');
-      }
+    const unsub = onAuthStateChanged(auth, () => {
       setSheetsToken(getSheetsAccessToken());
     });
     return () => unsub();
   }, []);
-
-  // Full 2-Way Non-Destructive Union Sync between Server + LocalStorage + Firebase Firestore
-  const handleFirebaseAdminSync = async (interactive = true) => {
-    setFirebaseSyncErr('');
-    setFirebaseSyncMsg('');
-    setIsSyncingFirebase(true);
-    try {
-      if (!isCurrentAuthAdmin()) {
-        if (!interactive) {
-          setIsSyncingFirebase(false);
-          return;
-        }
-        const fbUser = await signInWithGoogle();
-        if (!fbUser.emailVerified || fbUser.email?.toLowerCase() !== 'newuserhelpline@gmail.com') {
-          setFirebaseSyncErr(
-            `केवल एडमिन Google खाता (newuserhelpline@gmail.com) ही सभी डेटा सिंक कर सकता है। वर्तमान ईमेल: ${fbUser.email || 'अज्ञात'}`
-          );
-          return;
-        }
-        setCloudAdminEmail(fbUser.email);
-      }
-
-      // 1. Pull all durable records from Firebase Firestore
-      const cloudData = await fetchAllCloudDataForAdmin();
-
-      // 2. Collect any locally cached users from browser localStorage
-      const cachedLocalUsers = api.getCachedLocalUsers();
-
-      // 3. Merge everything non-destructively into server DB
-      const mergeRes = await api.cloudMerge({
-        users: [...cloudData.users, ...cachedLocalUsers],
-        messages: cloudData.messages,
-        directMessages: cloudData.directMessages,
-        contactInquiries: cloudData.contactInquiries,
-        settings: cloudData.settings,
-      });
-
-      const unifiedUsers = mergeRes.users || [];
-      if (mergeRes.users) {
-        setUsers(mergeRes.users);
-      } else {
-        await fetchAdminUsers();
-      }
-
-      // 4. Push union of all users & current settings back up to Firebase Firestore
-      const effectiveSettings = {
-        ...systemSettings,
-        ...(cloudData.settings || {}),
-        ...settingsForm,
-      };
-      const pushedCount = await pushAllUsersToCloudAdmin(unifiedUsers, effectiveSettings);
-
-      if (cloudData.settings) {
-        setSettingsForm((prev) => ({ ...prev, ...cloudData.settings }));
-        onUpdateSettings(effectiveSettings);
-      }
-
-      await fetchAllMessages();
-      setFirebaseSyncMsg(
-        `✅ Firebase सिंक पूरा! कुल ${unifiedUsers.length} यूज़र्स सुरक्षित (Cloud से प्राप्त: ${cloudData.users.length}, Cloud पर अपडेट: ${pushedCount})।`
-      );
-    } catch (err: any) {
-      setFirebaseSyncErr(
-        err?.message?.includes('popup-closed-by-user')
-          ? 'Google साइन-इन विंडो बंद हो गई। कृपया पुनः प्रयास करें।'
-          : `Firebase सिंक में त्रुटि: ${err?.message || 'कृपया पुनः प्रयास करें'}`
-      );
-    } finally {
-      setIsSyncingFirebase(false);
-    }
-  };
 
   // Download full platform JSON backup
   const handleDownloadJsonBackup = () => {
@@ -585,7 +500,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     a.download = `emoneyo-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    setFirebaseSyncMsg(`✅ ${users.length} यूज़र्स का JSON बैकअप डाउनलोड हो गया!`);
+    setBackupMsg(`✅ ${users.length} यूज़र्स का JSON बैकअप डाउनलोड हो गया!`);
   };
 
   // Upload & non-destructively restore JSON backup
@@ -595,8 +510,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const reader = new FileReader();
     reader.onload = async () => {
       try {
-        setIsSyncingFirebase(true);
-        setFirebaseSyncErr('');
+        setIsSyncingBackup(true);
+        setBackupErr('');
         const parsed = JSON.parse(reader.result as string);
         const importedUsers: User[] = Array.isArray(parsed?.users)
           ? parsed.users
@@ -611,16 +526,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           settings: parsed?.settings || null,
         });
         if (mergeRes.users) setUsers(mergeRes.users);
-        if (isCurrentAuthAdmin() && mergeRes.users) {
-          await pushAllUsersToCloudAdmin(mergeRes.users, parsed?.settings || settingsForm);
-        }
-        setFirebaseSyncMsg(
+        setBackupMsg(
           `✅ बैकअप रीस्टोर सफल! नए जोड़े गए: ${mergeRes.addedUsers || 0}, कुल यूज़र्स: ${mergeRes.totalUsers || users.length}`
         );
       } catch {
-        setFirebaseSyncErr('अमान्य JSON बैकअप फ़ाइल। कृपया सही बैकअप फ़ाइल चुनें।');
+        setBackupErr('अमान्य JSON बैकअप फ़ाइल। कृपया सही बैकअप फ़ाइल चुनें।');
       } finally {
-        setIsSyncingFirebase(false);
+        setIsSyncingBackup(false);
         e.target.value = '';
       }
     };
@@ -646,10 +558,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         await fetchAdminUsers();
         await fetchAllMessages();
         await fetchAuditLogsData();
-        // If Admin Google is already signed in, auto-sync from Firebase Firestore
-        if (isCurrentAuthAdmin()) {
-          handleFirebaseAdminSync(false);
-        }
       } else {
         // Strict security: Never expose password in error!
         setLoginError('गलत पासवर्ड! कृपया सही एडमिन सुरक्षा पासवर्ड दर्ज करें।');
@@ -661,7 +569,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  // Fetch Users (with auto local-cache merge & live Firebase Firestore 2-way sync if Admin Google signed in)
+  // Fetch Users (with auto local-cache non-destructive merge)
   const fetchAdminUsers = async (silent = false) => {
     if (!silent) setIsLoadingUsers(true);
     try {
@@ -671,38 +579,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
 
       const data = await api.getAdminUsers();
-      let currentUsers: User[] = data.success && data.users ? data.users : [];
+      const currentUsers: User[] = data.success && data.users ? data.users : [];
       if (currentUsers.length > 0) {
         setUsers(currentUsers);
-      }
-
-      if (isCurrentAuthAdmin() && !isAutoSyncingRef.current) {
-        isAutoSyncingRef.current = true;
-        try {
-          const cloudData = await fetchAllCloudDataForAdmin();
-          if (cloudData.users.length > 0 || cached.length > 0) {
-            const mergeRes = await api.cloudMerge({
-              users: [...cloudData.users, ...cached],
-              messages: cloudData.messages,
-              directMessages: cloudData.directMessages,
-              contactInquiries: cloudData.contactInquiries,
-              auditLogs: cloudData.auditLogs,
-              settings: cloudData.settings,
-            });
-            if (mergeRes?.users) {
-              currentUsers = mergeRes.users;
-              setUsers(mergeRes.users);
-            }
-          }
-          // Push any newly registered server users back to Firestore if needed
-          if (currentUsers.length > cloudData.users.length) {
-            await pushAllUsersToCloudAdmin(currentUsers, settingsForm);
-          }
-        } catch {
-          // keep server list if offline
-        } finally {
-          isAutoSyncingRef.current = false;
-        }
       }
     } catch (err) {
       console.error('Error fetching admin users:', err);
@@ -711,7 +590,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  // Approve or Reject User (self-healing if user came from Firestore/cache and wasn't yet on container disk)
+  // Approve or Reject User (self-healing if user was cached locally and wasn't yet on container disk)
   const handleVerifyUser = async (memberId: string, action: 'approve' | 'reject', reason?: string) => {
     try {
       let data = await api.verifyUser(memberId, action, reason);
@@ -728,9 +607,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         );
         if (selectedUserAudit && selectedUserAudit.user.memberId === memberId) {
           setSelectedUserAudit((prev) => (prev ? { ...prev, user: data.user } : null));
-        }
-        if (isCurrentAuthAdmin()) {
-          pushAllUsersToCloudAdmin([data.user], settingsForm).catch(() => {});
         }
         // Live update in-app Google Sheet row view & remote Google Sheet
         const token = sheetsToken || getSheetsAccessToken();
@@ -1092,44 +968,22 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </button>
             </div>
 
-            {/* Firebase Cloud Zero-Data-Loss Sync & JSON Backup Bar */}
+            {/* JSON Backup & Restore Utility Bar (Server Vault + JSON Backup) */}
             <div className="bg-gradient-to-r from-indigo-950 via-slate-900 to-blue-950 text-white px-4 py-2.5 border-b border-slate-800 shrink-0 space-y-1.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
-                  <Cloud
-                    className={`w-4 h-4 shrink-0 ${
-                      cloudAdminEmail ? 'text-emerald-400' : 'text-amber-300'
-                    }`}
-                  />
+                  <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-400" />
                   <div className="text-[11px] leading-tight">
                     <span className="font-black text-amber-300">
-                      Firebase Cloud डेटा सुरक्षा (Zero Delete Lock)
+                      डेटा सुरक्षा व JSON बैकअप (Zero Delete Lock)
                     </span>
                     <span className="text-slate-300 ml-1.5 hidden sm:inline">
-                      {cloudAdminEmail
-                        ? `• कनेक्टेड: ${cloudAdminEmail}`
-                        : '• लाइव क्लाउड बैकअप के लिए Google (newuserhelpline@gmail.com) से सिंक करें'}
+                      • हर सदस्य का अलग सर्वर वॉल्ट व Google Sheets बैकअप सक्रिय
                     </span>
                   </div>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => handleFirebaseAdminSync(true)}
-                    disabled={isSyncingFirebase}
-                    className="px-2.5 py-1 bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-black text-[11px] rounded-lg flex items-center gap-1 transition-all active:scale-95 disabled:opacity-50"
-                  >
-                    <Cloud className="w-3.5 h-3.5" />
-                    <span>
-                      {isSyncingFirebase
-                        ? 'सिंक हो रहा है...'
-                        : cloudAdminEmail
-                        ? 'अभी 2-Way Cloud Sync करें'
-                        : 'Google से Firebase सिंक करें'}
-                    </span>
-                  </button>
-
                   <button
                     type="button"
                     onClick={handleDownloadJsonBackup}
@@ -1143,12 +997,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => backupJsonInputRef.current?.click()}
-                    disabled={isSyncingFirebase}
+                    disabled={isSyncingBackup}
                     className="px-2.5 py-1 bg-white/10 hover:bg-white/20 text-white font-bold text-[11px] rounded-lg flex items-center gap-1 border border-white/15 disabled:opacity-50"
                     title="पुराना JSON बैकअप मर्ज व रीस्टोर करें"
                   >
                     <Upload className="w-3 h-3 text-amber-300" />
-                    <span>रीस्टोर</span>
+                    <span>{isSyncingBackup ? 'रीस्टोर हो रहा है...' : 'रीस्टोर'}</span>
                   </button>
                   <input
                     ref={backupJsonInputRef}
@@ -1160,33 +1014,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </div>
               </div>
 
-              {firebaseSyncMsg && (
-                <p className="text-[11px] font-bold text-emerald-300">{firebaseSyncMsg}</p>
+              {backupMsg && (
+                <p className="text-[11px] font-bold text-emerald-300">{backupMsg}</p>
               )}
-              {firebaseSyncErr && (
-                <p className="text-[11px] font-bold text-rose-300">{firebaseSyncErr}</p>
+              {backupErr && (
+                <p className="text-[11px] font-bold text-rose-300">{backupErr}</p>
               )}
             </div>
 
             {/* TAB 1: USERS LIST & VERIFICATION */}
             {adminActiveTab === 'users' && (
               <div className="flex-1 flex flex-col p-4 overflow-hidden">
-                {!cloudAdminEmail && (
-                  <div className="mb-3 bg-amber-50 border border-amber-300 rounded-2xl px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 shrink-0">
-                    <p className="text-[11px] font-bold text-amber-950 leading-snug">
-                      ☁️ Shared URL / दूसरे फोन के नए रजिस्ट्रेशन देखने के लिए <strong>Google (newuserhelpline@gmail.com) से Firebase सिंक करें</strong> पर क्लिक करें।
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => handleFirebaseAdminSync(true)}
-                      disabled={isSyncingFirebase}
-                      className="px-3 py-1 bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-black rounded-xl shrink-0"
-                    >
-                      {isSyncingFirebase ? 'सिंक हो रहा...' : 'अभी सिंक करें'}
-                    </button>
-                  </div>
-                )}
-
                 {/* Search & Filter Toolbar */}
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 mb-3 shrink-0">
                   {/* Status Filter Badges */}
@@ -2893,27 +2731,32 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 {/* Interactive Live Google Sheet Table View with Direct Approve / Reject Controls */}
                 <div className="flex-1 overflow-auto bg-white border border-slate-300 rounded-2xl shadow-xs">
                   {(() => {
-                    // Show live Google Sheet rows if fetched, otherwise fall back to live mirror table of registered users so Admin can always inspect & verify directly in sheet view
-                    const displayRows: SheetRowView[] =
-                      sheetRows.length > 0
-                        ? sheetRows
-                        : users.map((u, idx) => ({
-                            rowNumber: idx + 2,
-                            memberId: u.memberId,
-                            username: u.username ? `@${u.username}` : '',
-                            name: u.name,
-                            email: u.email,
-                            phone: u.phone,
-                            sponsorId: u.sponsorId,
-                            sponsorName: u.sponsorName,
-                            planName: u.planName,
-                            planAmount: String(u.planAmount),
-                            paymentAddress: u.paymentAddress,
-                            verificationStatus: u.verificationStatus,
-                            rejectionReason: u.rejectionReason || '',
-                            registrationDate: u.registrationDate,
-                            device: u.activeDevices?.[0]?.deviceName || 'Web Browser',
-                          }));
+                    // Always merge live registered users with fetched Google Sheet rows so new registrations and live status updates NEVER go missing in Sheet view
+                    const sheetRowById = new Map<string, SheetRowView>();
+                    sheetRows.forEach((sr) => {
+                      if (sr.memberId) sheetRowById.set(sr.memberId.trim().toUpperCase(), sr);
+                    });
+
+                    const displayRows: SheetRowView[] = users.map((u, idx) => {
+                      const existingSheetRow = sheetRowById.get(u.memberId.trim().toUpperCase());
+                      return {
+                        rowNumber: existingSheetRow?.rowNumber || idx + 2,
+                        memberId: u.memberId,
+                        username: u.username ? `@${u.username}` : '',
+                        name: u.name,
+                        email: u.email,
+                        phone: u.phone,
+                        sponsorId: u.sponsorId,
+                        sponsorName: u.sponsorName,
+                        planName: u.planName,
+                        planAmount: String(u.planAmount),
+                        paymentAddress: u.paymentAddress,
+                        verificationStatus: u.verificationStatus,
+                        rejectionReason: u.rejectionReason || '',
+                        registrationDate: u.registrationDate,
+                        device: u.activeDevices?.[0]?.deviceName || existingSheetRow?.device || 'Web Browser',
+                      };
+                    });
 
                     if (displayRows.length === 0) {
                       return (

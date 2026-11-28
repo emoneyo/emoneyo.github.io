@@ -12,18 +12,7 @@ import {
   AuditLogEntry,
   IncompleteRegistrationRecord,
 } from '../types';
-import {
-  fetchCloudSettings,
-  saveCloudSettings,
-  saveMemberToCloud,
-  getCloudPublicProfile,
-  saveContactInquiryToCloud,
-  fetchOwnedCloudMembers,
-  saveAuditLogToCloud,
-  fetchAllCloudDataForAdmin,
-  isCurrentAuthAdmin,
-} from './firebaseSync';
-import { auth, getSheetsAccessToken } from '../firebase';
+import { getSheetsAccessToken } from '../firebase';
 import { upsertSingleMemberInGoogleSheet } from './googleSheets';
 
 // Default EmoneyO Settings
@@ -396,34 +385,22 @@ async function safeFetch(url: string, options?: RequestInit): Promise<any> {
 }
 
 export const api = {
-  // 1. System Settings (Express + Firestore Cloud fallback)
+  // 1. System Settings (Express + localStorage)
   async getSettings(): Promise<{ success: boolean; settings: SystemSettings }> {
-    let serverSettings: SystemSettings | null = null;
     try {
       const res = await safeFetch('/api/settings');
-      if (res?.success && res.settings) serverSettings = res.settings;
+      if (res?.success && res.settings) {
+        saveLocalSettings(res.settings);
+        return { success: true, settings: res.settings };
+      }
     } catch {
       // static fallback below
     }
 
-    try {
-      const cloud = await fetchCloudSettings();
-      if (cloud) {
-        const merged: SystemSettings = {
-          ...(serverSettings || getLocalSettings()),
-          ...cloud,
-        };
-        saveLocalSettings(merged);
-        return { success: true, settings: merged };
-      }
-    } catch {
-      // keep server/local settings if offline
-    }
-
-    return { success: true, settings: serverSettings || getLocalSettings() };
+    return { success: true, settings: getLocalSettings() };
   },
 
-  // 2. Check Sponsor ID (Express -> Firestore publicProfiles -> localStorage)
+  // 2. Check Sponsor ID (Express -> localStorage)
   async checkSponsor(sponsorId: string): Promise<{ success: boolean; sponsor?: any; message?: string }> {
     const trimmed = sponsorId.trim().toUpperCase();
     try {
@@ -443,26 +420,6 @@ export const api = {
           planName: 'Platform Official',
         },
       };
-    }
-
-    try {
-      const cloudProfile = await getCloudPublicProfile(trimmed);
-      if (cloudProfile) {
-        return {
-          success: true,
-          sponsor: {
-            memberId: cloudProfile.memberId,
-            username: cloudProfile.username,
-            name: cloudProfile.name,
-            status: cloudProfile.verificationStatus,
-            planName: cloudProfile.planName,
-            profilePic: cloudProfile.profilePic || '',
-            avatarFrame: cloudProfile.avatarFrame || 'rainbow_vortex',
-          },
-        };
-      }
-    } catch {
-      // ignore cloud lookup errors
     }
 
     const users = getLocalUsers();
@@ -485,10 +442,10 @@ export const api = {
     };
   },
 
-  // 3. Register User (Express + LocalStorage + Pending Sync Snapshot + Awaited Firestore Cloud sync)
+  // 3. Register User (Express + LocalStorage + Pending Sync Snapshot + Google Sheet upsert)
   async register(
     payload: any
-  ): Promise<{ success: boolean; sessionId?: string; user?: User; cloudSaved?: boolean; fromLocalFallback?: boolean; message?: string }> {
+  ): Promise<{ success: boolean; sessionId?: string; user?: User; fromLocalFallback?: boolean; message?: string }> {
     const tempId = `pending-reg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     // Snapshot incomplete registration BEFORE attempting network call so zero data is lost
     addIncompleteReg({
@@ -515,20 +472,6 @@ export const api = {
           securityAnswer: payload.securityAnswer,
           paymentScreenshot: payload.paymentScreenshot,
         });
-        let cloudSaved = false;
-        try {
-          cloudSaved = await Promise.race([
-            saveMemberToCloud(data.user, {
-              password: payload.password,
-              securityQuestion: payload.securityQuestion,
-              securityAnswer: payload.securityAnswer,
-              paymentScreenshot: payload.paymentScreenshot,
-            }),
-            new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 8000)),
-          ]);
-        } catch {
-          cloudSaved = false;
-        }
         // Auto-upsert to live Google Sheet if admin token happens to be active in memory
         const sheetToken = getSheetsAccessToken();
         const localSettings = getLocalSettings();
@@ -542,11 +485,11 @@ export const api = {
           memberName: data.user.name,
           email: data.user.email,
           phone: data.user.phone,
-          reason: `रजिस्ट्रेशन सर्वर व अलग-अलग क्लाउड वॉल्ट में सुरक्षित (Cloud=${cloudSaved ? 'Yes' : 'Cached'})`,
+          reason: 'रजिस्ट्रेशन सर्वर व लोकल वॉल्ट में सुरक्षित सेव',
           deviceInfo: payload.deviceInfo,
           source: 'server',
         });
-        return { ...data, cloudSaved };
+        return data;
       }
 
       // Server rejected registration (validation error / duplicate)
@@ -661,18 +604,6 @@ export const api = {
       });
       saveLocalMessages(msgs);
 
-      let cloudSaved = false;
-      try {
-        cloudSaved = await saveMemberToCloud(newUser, {
-          password: payload.password,
-          securityQuestion: payload.securityQuestion,
-          securityAnswer: payload.securityAnswer,
-          paymentScreenshot: payload.paymentScreenshot,
-        });
-      } catch {
-        cloudSaved = false;
-      }
-
       await this.recordAuditLog({
         eventType: 'registration',
         status: 'incomplete',
@@ -690,7 +621,6 @@ export const api = {
         message: 'रजिस्ट्रेशन लोकल स्टोरेज में सुरक्षित है — सर्वर सिंक रीट्राई के लिए तैयार।',
         sessionId,
         user: newUser,
-        cloudSaved,
         fromLocalFallback: true,
       };
     }
@@ -735,12 +665,11 @@ export const api = {
         securityAnswer: payload.securityAnswer,
         paymentScreenshot: payload.paymentScreenshot,
       });
-      await saveMemberToCloud(fullMemberObj, {
-        password: payload.password,
-        securityQuestion: payload.securityQuestion,
-        securityAnswer: payload.securityAnswer,
-        paymentScreenshot: payload.paymentScreenshot,
-      }).catch(() => {});
+      const sheetToken = getSheetsAccessToken();
+      const localSettings = getLocalSettings();
+      if (sheetToken && localSettings.googleSheetId) {
+        upsertSingleMemberInGoogleSheet(sheetToken, localSettings.googleSheetId, fullMemberObj).catch(() => {});
+      }
       await this.recordAuditLog({
         eventType: 'sponsor_join',
         status: 'success',
@@ -755,7 +684,7 @@ export const api = {
     return res;
   },
 
-  // 4. Login User (Self-healing across Express -> localStorage -> Firebase Firestore + Audit Logs + Rejected Info)
+  // 4. Login User (Self-healing across Express -> localStorage + Audit Logs + Rejected Info)
   async login(payload: {
     identifier: string;
     password: string;
@@ -775,9 +704,6 @@ export const api = {
           localStorage.setItem('emo_active_session_id', data.sessionId);
         }
         upsertLocalUser(data.user, { password: cleanPwd });
-        if (auth.currentUser?.emailVerified) {
-          saveMemberToCloud(data.user, { password: cleanPwd }).catch(() => {});
-        }
         await this.recordAuditLog({
           eventType: 'login',
           status: data.user.verificationStatus === 'rejected' ? 'rejected' : 'success',
@@ -796,30 +722,15 @@ export const api = {
         return data;
       }
 
-      // If Express doesn't know this user (e.g. fresh/different Cloud Run container), try localStorage + Firestore recovery!
+      // If Express doesn't know this user yet, try localStorage recovery
       const localUsers = getLocalUsers();
-      let cachedMatch = localUsers.find(
+      const cachedMatch = localUsers.find(
         (u) =>
           u.memberId.toLowerCase() === cleanIdent ||
           (u.username && u.username.toLowerCase() === cleanIdent) ||
           u.email.toLowerCase() === cleanIdent ||
           u.phone === payload.identifier.trim()
       );
-
-      if (!cachedMatch && auth.currentUser?.emailVerified) {
-        try {
-          const cloudMembers = await fetchOwnedCloudMembers();
-          cachedMatch = cloudMembers.find(
-            (u) =>
-              u.memberId.toLowerCase() === cleanIdent ||
-              (u.username && u.username.toLowerCase() === cleanIdent) ||
-              u.email.toLowerCase() === cleanIdent ||
-              u.phone === payload.identifier.trim()
-          );
-        } catch {
-          // ignore
-        }
-      }
 
       if (cachedMatch && (!(cachedMatch as any).password || (cachedMatch as any).password === cleanPwd)) {
         try {
@@ -839,7 +750,7 @@ export const api = {
           memberId: cachedMatch.memberId,
           memberName: cachedMatch.name,
           identifier: payload.identifier,
-          reason: 'लोकल/क्लाउड कैश से रिकवर लॉगिन',
+          reason: 'लोकल कैश से रिकवर लॉगिन',
           deviceInfo: payload.deviceInfo,
           source: 'local_fallback',
         });
@@ -955,10 +866,6 @@ export const api = {
         password: payload.newPassword,
         securityAnswer: payload.securityAnswer,
       });
-      saveMemberToCloud(data.user, {
-        password: payload.newPassword,
-        securityAnswer: payload.securityAnswer,
-      }).catch(() => {});
     }
     return data;
   },
@@ -1143,7 +1050,7 @@ export const api = {
     }
   },
 
-  // 6. Get Profile (Self-healing across Express -> localStorage -> Firestore)
+  // 6. Get Profile (Self-healing across Express -> localStorage)
   async getProfile(memberId: string): Promise<{ success: boolean; user?: User; message?: string }> {
     const cleanId = memberId.trim().toUpperCase();
     try {
@@ -1156,19 +1063,9 @@ export const api = {
       // fallback below
     }
 
-    // Check localStorage cache first
+    // Check localStorage cache
     const users = getLocalUsers();
-    let localMatch = users.find((u) => u.memberId.toUpperCase() === cleanId);
-
-    // Check Firestore if Firebase user is signed in
-    if (!localMatch && auth.currentUser?.emailVerified) {
-      try {
-        const cloudMembers = await fetchOwnedCloudMembers();
-        localMatch = cloudMembers.find((u) => u.memberId.toUpperCase() === cleanId);
-      } catch {
-        // ignore
-      }
-    }
+    const localMatch = users.find((u) => u.memberId.toUpperCase() === cleanId);
 
     if (localMatch) {
       // Silently re-hydrate current server container without changing active session ID
@@ -1199,7 +1096,6 @@ export const api = {
     });
     if (res?.success && res.user) {
       upsertLocalUser(res.user);
-      saveMemberToCloud(res.user).catch(() => {});
     }
     return res;
   },
@@ -1214,7 +1110,6 @@ export const api = {
       });
       if (res?.success && res.user) {
         upsertLocalUser(res.user, updates.password ? { password: updates.password } : undefined);
-        saveMemberToCloud(res.user, updates.password ? { password: updates.password } : undefined).catch(() => {});
       }
       return res;
     } catch {
@@ -1564,9 +1459,6 @@ export const api = {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      if (res?.success && res.inquiry) {
-        saveContactInquiryToCloud(res.inquiry).catch(() => {});
-      }
       return res;
     } catch {
       const existing: ContactInquiry[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.CONTACTS) || '[]');
@@ -1621,7 +1513,6 @@ export const api = {
       });
       if (res?.success && res.user) {
         upsertLocalUser(res.user);
-        saveMemberToCloud(res.user).catch(() => {});
         const sheetToken = getSheetsAccessToken();
         const localSettings = getLocalSettings();
         if (sheetToken && localSettings.googleSheetId) {
@@ -1691,7 +1582,6 @@ export const api = {
       });
       if (res?.success && res.settings) {
         saveLocalSettings(res.settings);
-        saveCloudSettings(res.settings).catch(() => {});
       }
       return res;
     } catch {
@@ -1751,10 +1641,6 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(fullEntry),
     }).catch(() => {});
-
-    if (auth.currentUser?.emailVerified) {
-      saveAuditLogToCloud(fullEntry).catch(() => {});
-    }
   },
 
   async getAuditLogs(): Promise<{ success: boolean; auditLogs: AuditLogEntry[] }> {
@@ -1769,15 +1655,6 @@ export const api = {
       }
     } catch {
       // ignore if offline
-    }
-
-    if (isCurrentAuthAdmin()) {
-      try {
-        const cloudData = await fetchAllCloudDataForAdmin();
-        cloudData.auditLogs.forEach((l) => map.set(l.id, l));
-      } catch {
-        // ignore
-      }
     }
 
     const combined = Array.from(map.values()).sort(
@@ -1824,12 +1701,6 @@ export const api = {
               securityAnswer: rec.payload?.securityAnswer,
               paymentScreenshot: rec.payload?.paymentScreenshot,
             });
-            await saveMemberToCloud(finalUser, {
-              password: rec.payload?.password,
-              securityQuestion: rec.payload?.securityQuestion,
-              securityAnswer: rec.payload?.securityAnswer,
-              paymentScreenshot: rec.payload?.paymentScreenshot,
-            }).catch(() => {});
             removeIncompleteReg(rec.tempId);
             restoredUser = finalUser;
             syncedCount++;
@@ -1859,12 +1730,6 @@ export const api = {
             if (regRes.sessionId) {
               localStorage.setItem('emo_active_session_id', regRes.sessionId);
             }
-            await saveMemberToCloud(regRes.user, {
-              password: rec.payload.password,
-              securityQuestion: rec.payload.securityQuestion,
-              securityAnswer: rec.payload.securityAnswer,
-              paymentScreenshot: rec.payload.paymentScreenshot,
-            }).catch(() => {});
             removeIncompleteReg(rec.tempId);
             restoredUser = regRes.user;
             syncedCount++;
