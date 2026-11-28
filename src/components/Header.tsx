@@ -16,6 +16,7 @@ import {
   Sparkles,
   LogOut,
   ChevronDown,
+  Sliders,
 } from 'lucide-react';
 import { User, SystemSettings } from '../types';
 import { EmoLogo } from './EmoLogo';
@@ -51,61 +52,71 @@ export const Header: React.FC<HeaderProps> = ({
 
   return (
     <header className="sticky top-0 z-40 w-full bg-white/95 backdrop-blur-md border-b border-slate-200 shadow-xs select-none">
-      <div className="max-w-6xl mx-auto px-2.5 sm:px-4 h-14 sm:h-15 flex items-center justify-between gap-2">
-        {/* Left: Official EMO Logo */}
+      <div className="max-w-6xl mx-auto px-2 sm:px-4 h-14 sm:h-16 flex items-center justify-between gap-1.5 sm:gap-4 relative">
+        {/* Left: Official EmoneyO Logo */}
         <div
           onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
-          className="cursor-pointer shrink-0"
+          className="cursor-pointer shrink-0 min-w-0"
         >
-          <EmoLogo variant="navbar" size={38} />
+          <EmoLogo variant="navbar" size={34} />
         </div>
 
-        {/* Center / Right: Dynamic Action Buttons with 3D Symbolic Logos */}
-        <div className="flex items-center gap-1.5 sm:gap-2">
-          {/* Quick ID Card Button */}
+        {/* Center / Right: Action Buttons - Auto-adjusts cleanly down to 320px */}
+        <div className="flex items-center gap-1 sm:gap-2 shrink-0 min-w-0">
+          {/* 1. ID Card Button */}
           <button
             onClick={onOpenIdCard}
-            className="flex items-center gap-1 px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 transition-all active:scale-95"
-            title="डिजिटल आईडी कार्ड"
+            className="flex items-center gap-1 px-1.5 sm:px-3 py-1.5 rounded-xl text-[10px] sm:text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 transition-all active:scale-95 shrink-0 border border-slate-200"
+            title="Digital ID Card"
           >
             <QrCode className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-            <span className="hidden xs:inline">आईडी कार्ड</span>
+            <span className="font-bold">ID Card</span>
+          </button>
+
+          {/* 2. Control Login Panel Button */}
+          <button
+            onClick={onOpenAdmin}
+            className="flex items-center gap-1 px-1.5 sm:px-3 py-1.5 rounded-xl text-[10px] sm:text-xs font-black text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 transition-all active:scale-95 shrink-0"
+            title="Control Panel (कंट्रोल पैनल)"
+          >
+            <Sliders className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+            <span className="font-black">Control</span>
           </button>
 
           {!user ? (
-            /* Guest / Non-logged in buttons */
+            /* Guest / Non-logged in buttons - NEVER shown when user is logged in */
             <>
               <button
                 onClick={onOpenLogin}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-black text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 transition-all active:scale-95"
+                className="flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-xl text-[10px] sm:text-xs font-black text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 transition-all active:scale-95 shrink-0"
               >
                 <LogIn className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-                <span>लॉगिन</span>
+                <span className="font-bold">Login</span>
               </button>
 
               <button
                 onClick={onOpenRegister}
-                className="flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 rounded-xl text-[11px] sm:text-xs font-black text-white bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 shadow-md shadow-blue-500/20 transition-all active:scale-95"
+                className="flex items-center gap-1 px-2 sm:px-3.5 py-1.5 rounded-xl text-[10px] sm:text-xs font-black text-white bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 shadow-md shadow-blue-500/20 transition-all active:scale-95 shrink-0"
               >
                 <UserPlus className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                <span>रजिस्टर</span>
+                <span className="font-black">Join</span>
               </button>
             </>
           ) : (
-            /* Logged in User button: Never show Register/Login anymore */
-            <div className="flex items-center gap-1.5">
+            /* Logged in User button: Zero Login/Join buttons visible */
+            <div className="flex items-center gap-1 shrink-0">
               <button
                 onClick={onOpenDashboard}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-black text-white bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 shadow-md shadow-blue-500/25 transition-all active:scale-95"
+                className="flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-xl text-[10px] sm:text-xs font-black text-white bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 shadow-md shadow-blue-500/25 transition-all active:scale-95 shrink-0"
               >
                 <LayoutDashboard className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                <span className="truncate max-w-[85px] sm:max-w-[120px]">{user.name.split(' ')[0]}</span>
+                <span className="truncate max-w-[64px] sm:max-w-[120px]">{user.name.split(' ')[0]}</span>
               </button>
 
               <button
                 onClick={onLogout}
-                title="लॉगआउट"
-                className="p-1.5 rounded-xl text-slate-500 hover:text-red-600 hover:bg-red-50 transition-colors"
+                title="Logout"
+                className="p-1.5 rounded-xl text-slate-500 hover:text-red-600 hover:bg-red-50 transition-colors shrink-0"
               >
                 <LogOut className="w-3.5 h-3.5" />
               </button>
@@ -113,27 +124,28 @@ export const Header: React.FC<HeaderProps> = ({
           )}
 
           {/* "More" Dropdown Button */}
-          <div className="relative">
+          <div className="relative shrink-0">
             <button
-              onClick={() => setIsMoreMenuOpen(!isMoreMenuOpen)}
-              className={`p-1.5 sm:px-2.5 sm:py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-1 ${
+              onClick={() => setIsMoreMenuOpen((prev) => !prev)}
+              aria-expanded={isMoreMenuOpen}
+              className={`px-1.5 sm:px-2.5 py-1.5 rounded-xl text-[10px] sm:text-xs font-bold border transition-all flex items-center gap-1 shrink-0 ${
                 isMoreMenuOpen
-                  ? 'bg-slate-200 text-slate-900 border-slate-300'
+                  ? 'bg-blue-600 text-white border-blue-600 shadow-md'
                   : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
               }`}
             >
-              <Menu className="w-4 h-4 text-slate-700" />
-              <span className="hidden md:inline text-[11px]">More</span>
+              <Menu className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+              <span className="font-bold">More</span>
             </button>
 
             {/* Dropdown Menu Modal */}
             {isMoreMenuOpen && (
               <>
                 <div
-                  className="fixed inset-0 z-40 bg-black/20"
+                  className="fixed inset-0 z-50 bg-black/40 backdrop-blur-2xs"
                   onClick={() => setIsMoreMenuOpen(false)}
                 />
-                <div className="absolute right-0 top-full mt-2 w-56 bg-white rounded-2xl shadow-2xl border border-slate-200 z-50 p-2 space-y-1 animate-in fade-in zoom-in-95">
+                <div className="fixed sm:absolute right-2 sm:right-0 top-16 sm:top-full sm:mt-2 w-[calc(100vw-16px)] sm:w-64 max-w-xs bg-white rounded-2xl shadow-2xl border border-slate-200 z-50 p-2 space-y-1 animate-in fade-in zoom-in-95 max-h-[85vh] overflow-y-auto">
                   <button
                     onClick={() => {
                       setIsMoreMenuOpen(false);
@@ -271,7 +283,7 @@ export const Header: React.FC<HeaderProps> = ({
 
                   <div className="border-t border-slate-100 my-1" />
 
-                  {/* Admin Panel button */}
+                  {/* Control Panel button */}
                   <button
                     onClick={() => {
                       setIsMoreMenuOpen(false);
@@ -279,8 +291,8 @@ export const Header: React.FC<HeaderProps> = ({
                     }}
                     className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-black text-rose-700 hover:bg-rose-50 transition-colors text-left"
                   >
-                    <ShieldAlert className="w-4 h-4 text-rose-600" />
-                    <span>एडमिन पैनल (Admin Panel)</span>
+                    <Sliders className="w-4 h-4 text-rose-600" />
+                    <span>कंट्रोल पैनल (Control Panel)</span>
                   </button>
                 </div>
               </>

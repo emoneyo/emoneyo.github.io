@@ -19,8 +19,14 @@ import {
   Phone,
   Layers,
   Flame,
+  AlertTriangle,
+  KeyRound,
+  Eye,
+  EyeOff,
+  RefreshCw,
+  XCircle,
 } from 'lucide-react';
-import { User, SystemSettings } from './types';
+import { User, SystemSettings, IncompleteRegistrationRecord } from './types';
 import { EmoLogo } from './components/EmoLogo';
 import { Header } from './components/Header';
 import { AnnouncementBar } from './components/AnnouncementBar';
@@ -35,7 +41,15 @@ import { PromotionKitModal } from './components/PromotionKitModal';
 import { FAQSection } from './components/FAQSection';
 import { UserGuidelineModal } from './components/UserGuidelineModal';
 import { LegalCompanyModal, PolicyTabType } from './components/LegalCompanyModal';
+import { HomeSliderPopup } from './components/HomeSliderPopup';
+import { SponsorJoinMemberModal } from './components/SponsorJoinMemberModal';
 import { api } from './services/api';
+import { onAuthStateChanged } from 'firebase/auth';
+import { auth } from './firebase';
+import { saveMemberToCloud } from './services/firebaseSync';
+
+const DEFAULT_FORCE_LOGOUT_WARNING =
+  'आपका अकाउंट किसी नए डिवाइस पर लॉगिन होने के कारण इस डिवाइस से सुरक्षित रूप से लॉगआउट कर दिया गया है। यदि यह लॉगिन आपने ही किया है तो चिंता की कोई बात नहीं है; अन्यथा तुरंत अपना पासवर्ड बदलें। अपना पासवर्ड, OTP या PIN किसी के साथ साझा न करें — आधिकारिक टीम Admin या किसी भी अधिकारी या आधिकारिक HELP LINE पर भी नहीं। अपनी गोपनीयता अपने हाथ में सुरक्षित रखें।';
 
 export default function App() {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
@@ -135,6 +149,23 @@ export default function App() {
         ],
       },
     ],
+    leaderProfiles: {
+      founder: {
+        name: 'विकास कुमार (Vikas Kumar)',
+        role: 'संस्थापक एवं मुख्य कार्यकारी (Founder & CEO)',
+        bio: 'डिजिटल नेटवर्किंग, फिनटेक समाधान एवं कम्यूनिटी बिल्डिंग में 5+ वर्षों का अनुभव।',
+        contact: 'newuserhelpline@gmail.com',
+        dp: './emoneyo-logo.png',
+      },
+      support: {
+        name: 'EmoneyO ऑपरेशंस व सपोर्ट टीम',
+        role: '24x7 वेरिफिकेशन व तकनीकी सुरक्षा डेस्क',
+        bio: 'सदस्यों के पेमेंट स्क्रीनशॉट की पुष्टि, सिंगल-डिवाइस सुरक्षा तथा IOIS CHAT & HELP का निर्वहन।',
+        contact: '@NEWUSERHELPLINE (Telegram)',
+        dp: './emoneyo-logo.png',
+      },
+    },
+    homeSliderPhotos: [],
   });
 
   // Modals state
@@ -147,6 +178,34 @@ export default function App() {
   const [legalModalOpen, setLegalModalOpen] = useState<boolean>(false);
   const [legalModalTab, setLegalModalTab] = useState<PolicyTabType>('about');
 
+  // Logged-in Sponsor Join Modal & Dashboard Tab Deep-Link
+  const [sponsorJoinOpen, setSponsorJoinOpen] = useState<boolean>(false);
+  const [sponsorJoinPlanId, setSponsorJoinPlanId] = useState<string>('normal_10');
+  const [dashboardTabReq, setDashboardTabReq] = useState<{
+    tab: 'pay_overview' | 'team' | 'devices' | 'chat' | 'iois';
+    nonce: number;
+  }>({ tab: 'pay_overview', nonce: 0 });
+
+  // Single-Active-Device Force-Logout Warning Modal
+  const [forceLogoutMessage, setForceLogoutMessage] = useState<string | null>(null);
+
+  // Incomplete / Un-synced Registration Retry Prompt & Rejected User Popup
+  const [pendingSyncPrompt, setPendingSyncPrompt] = useState<{
+    items: IncompleteRegistrationRecord[];
+    cachedUser?: User | null;
+  } | null>(null);
+  const [isRetryingSync, setIsRetryingSync] = useState<boolean>(false);
+  const [syncRetryStatus, setSyncRetryStatus] = useState<string>('');
+  const [rejectionPopupUser, setRejectionPopupUser] = useState<User | null>(null);
+
+  // Mandatory First-Login Password Update Modal (for sponsor-joined users)
+  const [newPwd, setNewPwd] = useState<string>('');
+  const [confirmPwd, setConfirmPwd] = useState<string>('');
+  const [secAnswerPwd, setSecAnswerPwd] = useState<string>('');
+  const [showNewPwd, setShowNewPwd] = useState<boolean>(false);
+  const [pwdUpdateError, setPwdUpdateError] = useState<string>('');
+  const [isUpdatingPwd, setIsUpdatingPwd] = useState<boolean>(false);
+
   const openLegalModal = (tab: PolicyTabType) => {
     setLegalModalTab(tab);
     setLegalModalOpen(true);
@@ -156,9 +215,20 @@ export default function App() {
   const [preSelectedPlanId, setPreSelectedPlanId] = useState<string>('normal_10');
   const [preFilledSponsorId, setPreFilledSponsorId] = useState<string>('EMO10ADMIN01');
 
-  // Load public system settings and check URL referral params on mount
+  const handleForceLoggedOut = (msg?: string) => {
+    setCurrentUser(null);
+    localStorage.removeItem('emo_active_member_id');
+    localStorage.removeItem('emo_active_session_id');
+    setIdCardModalOpen(false);
+    setRegisterModalOpen(false);
+    setLoginModalOpen(false);
+    setPromoKitOpen(false);
+    setSponsorJoinOpen(false);
+    setForceLogoutMessage(msg || DEFAULT_FORCE_LOGOUT_WARNING);
+  };
+
+  // Load public system settings and check URL referral params + active session on mount
   useEffect(() => {
-    // 1. Fetch live system settings (with static fallback)
     api.getSettings()
       .then((data) => {
         if (data.success && data.settings) {
@@ -167,51 +237,266 @@ export default function App() {
       })
       .catch((err) => console.error('Error fetching settings:', err));
 
-    // 2. Check local session for persistent multi-device login
     const savedMemberId = localStorage.getItem('emo_active_member_id');
-    if (savedMemberId) {
-      api.getProfile(savedMemberId)
-        .then((data) => {
+    const savedSessionId = localStorage.getItem('emo_active_session_id') || '';
+    const cachedUsers = api.getCachedLocalUsers();
+
+    const restore = async () => {
+      // 1. Explicitly check localStorage for any incomplete or un-synced registrations
+      const incompleteItems = api.getIncompleteRegistrations(savedMemberId || undefined);
+
+      // Non-destructively merge locally cached registrations first so Express container has them
+      if (cachedUsers.length > 0) {
+        await api.cloudMerge({ users: cachedUsers }).catch(() => {});
+      }
+
+      if (savedMemberId) {
+        if (savedSessionId) {
+          const check = await api.validateSession(savedMemberId, savedSessionId);
+          if (check && check.valid === false && check.reason === 'new_device_login') {
+            handleForceLoggedOut(check.message);
+            return;
+          }
+        }
+        try {
+          const data = await api.getProfile(savedMemberId);
           if (data.success && data.user) {
             setCurrentUser(data.user);
+            if (data.user.verificationStatus === 'rejected') {
+              setRejectionPopupUser(data.user);
+            }
+            if (incompleteItems.length > 0) {
+              setPendingSyncPrompt({ items: incompleteItems, cachedUser: data.user });
+            }
           } else {
-            localStorage.removeItem('emo_active_member_id');
+            // Do NOT silently log out if local cache or incomplete registration exists — prompt user to retry sync!
+            const cachedMatch = cachedUsers.find(
+              (u) => u.memberId.toUpperCase() === savedMemberId.toUpperCase()
+            );
+            if (cachedMatch || incompleteItems.length > 0) {
+              if (cachedMatch) {
+                setCurrentUser(cachedMatch);
+                if (cachedMatch.verificationStatus === 'rejected') {
+                  setRejectionPopupUser(cachedMatch);
+                }
+              }
+              setPendingSyncPrompt({ items: incompleteItems, cachedUser: cachedMatch || null });
+            } else {
+              localStorage.removeItem('emo_active_member_id');
+              localStorage.removeItem('emo_active_session_id');
+            }
           }
-        })
-        .catch(() => {});
-    }
+        } catch {
+          // On network error keep user from cache & show retry sync prompt if pending
+          const cachedMatch = cachedUsers.find(
+            (u) => u.memberId.toUpperCase() === savedMemberId.toUpperCase()
+          );
+          if (cachedMatch) {
+            setCurrentUser(cachedMatch);
+            if (cachedMatch.verificationStatus === 'rejected') {
+              setRejectionPopupUser(cachedMatch);
+            }
+          }
+          if (incompleteItems.length > 0 || cachedMatch) {
+            setPendingSyncPrompt({ items: incompleteItems, cachedUser: cachedMatch || null });
+          }
+        }
+      } else if (incompleteItems.length > 0) {
+        setPendingSyncPrompt({ items: incompleteItems, cachedUser: null });
+      }
+    };
+    restore();
 
-    // 3. Check for referral query param: ?ref=EMO10RK01
+    // Check for referral query param: ?ref=EMO10RK01 (auto-open ONLY for guests)
     const params = new URLSearchParams(window.location.search);
     const refCode = params.get('ref');
     if (refCode) {
       const cleanRef = refCode.trim().toUpperCase();
       setPreFilledSponsorId(cleanRef);
-      // Auto open registration modal if guest
       if (!savedMemberId) {
         setRegisterModalOpen(true);
       }
     }
   }, []);
 
+  // Auto-mirror active user to Firestore whenever verified Firebase Auth user is present
+  useEffect(() => {
+    if (!currentUser) return;
+    if (auth.currentUser?.emailVerified) {
+      saveMemberToCloud(currentUser).catch(() => {});
+    }
+    const unsub = onAuthStateChanged(auth, (fbUser) => {
+      if (fbUser?.emailVerified && currentUser) {
+        saveMemberToCloud(currentUser).catch(() => {});
+      }
+    });
+    return () => unsub();
+  }, [currentUser?.memberId, currentUser?.name, currentUser?.verificationStatus, currentUser?.profilePic, currentUser?.avatarFrame]);
+
+  // Single-Active-Device Realtime WebSocket Push + 6s Polling Fallback
+  useEffect(() => {
+    if (!currentUser) return;
+
+    const memberId = currentUser.memberId;
+    const sessionId = localStorage.getItem('emo_active_session_id') || currentUser.activeSessionId || '';
+    const deviceId = localStorage.getItem('emo_device_id') || '';
+
+    let ws: WebSocket | null = null;
+    try {
+      const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      ws = new WebSocket(`${wsProtocol}//${window.location.host}/ws`);
+      ws.onopen = () => {
+        ws?.send(
+          JSON.stringify({
+            type: 'auth',
+            memberId,
+            sessionId,
+            deviceId,
+          })
+        );
+      };
+      ws.onmessage = (event) => {
+        try {
+          const parsed = JSON.parse(event.data);
+          if (parsed?.type === 'force_logout') {
+            handleForceLoggedOut(parsed.message);
+          }
+        } catch {
+          // ignore malformed packets
+        }
+      };
+    } catch {
+      // fallback polling handles environments without WS
+    }
+
+    const pollInterval = setInterval(async () => {
+      const latestSessionId = localStorage.getItem('emo_active_session_id') || sessionId;
+      if (!latestSessionId) return;
+      const res = await api.validateSession(memberId, latestSessionId);
+      if (res && res.valid === false && res.reason === 'new_device_login') {
+        handleForceLoggedOut(res.message);
+      } else if (res && res.valid === false && res.reason === 'not_found' && currentUser) {
+        // Silently re-hydrate active container without logging out the user
+        api.cloudRestoreLogin(currentUser, undefined, true).catch(() => {});
+      }
+    }, 6000);
+
+    return () => {
+      clearInterval(pollInterval);
+      if (ws) {
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, [currentUser?.memberId]);
+
   // Handle successful login
   const handleLoginSuccess = (user: User) => {
+    setForceLogoutMessage(null);
     setCurrentUser(user);
     localStorage.setItem('emo_active_member_id', user.memberId);
+    if (user.activeSessionId) {
+      localStorage.setItem('emo_active_session_id', user.activeSessionId);
+    }
+    setRegisterModalOpen(false);
+    setLoginModalOpen(false);
+    if (user.verificationStatus === 'rejected') {
+      setRejectionPopupUser(user);
+    }
+  };
+
+  // Handle retry sync for incomplete or un-synced registrations
+  const handleRetryIncompleteSync = async () => {
+    setIsRetryingSync(true);
+    setSyncRetryStatus('');
+    try {
+      const res = await api.retryIncompleteRegistrations(pendingSyncPrompt?.cachedUser);
+      setSyncRetryStatus(res.message);
+      if (res.restoredUser) {
+        setCurrentUser(res.restoredUser);
+        localStorage.setItem('emo_active_member_id', res.restoredUser.memberId);
+        if (res.restoredUser.activeSessionId) {
+          localStorage.setItem('emo_active_session_id', res.restoredUser.activeSessionId);
+        }
+        if (res.restoredUser.verificationStatus === 'rejected') {
+          setRejectionPopupUser(res.restoredUser);
+        }
+      }
+      if (res.failedCount === 0 && res.syncedCount > 0) {
+        setTimeout(() => {
+          setPendingSyncPrompt(null);
+          setSyncRetryStatus('');
+        }, 1600);
+      }
+    } catch {
+      setSyncRetryStatus('सिंक रीट्राई के दौरान त्रुटि आई। कृपया इंटरनेट कनेक्शन जांचकर पुनः प्रयास करें।');
+    } finally {
+      setIsRetryingSync(false);
+    }
   };
 
   // Handle successful registration
   const handleRegisterSuccess = (newUser: User) => {
+    setForceLogoutMessage(null);
     setCurrentUser(newUser);
     localStorage.setItem('emo_active_member_id', newUser.memberId);
-    // Show ID card immediately after registration
+    if (newUser.activeSessionId) {
+      localStorage.setItem('emo_active_session_id', newUser.activeSessionId);
+    }
+    setRegisterModalOpen(false);
+    setLoginModalOpen(false);
     setIdCardModalOpen(true);
   };
 
-  // Handle logout
+  // Handle logout: complete session purge and view reset
   const handleLogout = () => {
     setCurrentUser(null);
     localStorage.removeItem('emo_active_member_id');
+    localStorage.removeItem('emo_active_session_id');
+    setIdCardModalOpen(false);
+    setRegisterModalOpen(false);
+    setLoginModalOpen(false);
+    setPromoKitOpen(false);
+    setSponsorJoinOpen(false);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  // Handle Mandatory First-Login Password Update
+  const handleMandatoryPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser) return;
+    setPwdUpdateError('');
+    if (newPwd.trim().length < 6) {
+      setPwdUpdateError('कम से कम 6 अक्षरों का सुरक्षित नया पासवर्ड दर्ज करें।');
+      return;
+    }
+    if (newPwd.trim() !== confirmPwd.trim()) {
+      setPwdUpdateError('दोनों पासवर्ड आपस में मेल नहीं खाते। कृपया सही जांचें।');
+      return;
+    }
+    setIsUpdatingPwd(true);
+    try {
+      const res = await api.forceUpdatePassword({
+        memberId: currentUser.memberId,
+        newPassword: newPwd.trim(),
+        securityAnswer: secAnswerPwd.trim() || undefined,
+      });
+      if (res.success && res.user) {
+        setCurrentUser(res.user);
+        setNewPwd('');
+        setConfirmPwd('');
+        setSecAnswerPwd('');
+      } else {
+        setPwdUpdateError(res.message || 'पासवर्ड अपडेट करने में समस्या आई।');
+      }
+    } catch {
+      setPwdUpdateError('सर्वर से संपर्क करने में समस्या आई। कृपया पुनः प्रयास करें।');
+    } finally {
+      setIsUpdatingPwd(false);
+    }
   };
 
   // Scroll to section helper
@@ -248,16 +533,21 @@ export default function App() {
       <AnnouncementBar text={systemSettings.announcementText} />
 
       {/* Main Content Area */}
-      <main className="flex-1 w-full max-w-6xl mx-auto px-3 sm:px-6">
-        {/* If user is logged in, show their personal Telegram-style User Dashboard */}
+      <main className="flex-1 w-full max-w-6xl mx-auto px-2.5 sm:px-6 safe-wrap">
+        {/* If user is logged in, show their personal User Dashboard */}
         {currentUser ? (
-          <div className="py-4">
+          <div className="py-3 sm:py-4">
             <UserDashboard
               user={currentUser}
               onUpdateUser={(updated) => setCurrentUser(updated)}
               onLogout={handleLogout}
               onOpenIdCard={() => setIdCardModalOpen(true)}
               onOpenPromotionKit={() => setPromoKitOpen(true)}
+              onOpenSponsorJoin={() => {
+                setSponsorJoinPlanId('normal_10');
+                setSponsorJoinOpen(true);
+              }}
+              requestedTab={dashboardTabReq}
               telegramLink={systemSettings.telegramChannel}
             />
           </div>
@@ -345,35 +635,54 @@ export default function App() {
         {/* 3. Services & Plans Section */}
         <PlansSection
           services={systemSettings.services}
+          currentUser={currentUser}
           onSelectPlan={(planId) => {
-            setPreSelectedPlanId(planId);
-            setRegisterModalOpen(true);
+            if (currentUser) {
+              setSponsorJoinPlanId(planId);
+              setSponsorJoinOpen(true);
+            } else {
+              setPreSelectedPlanId(planId);
+              setRegisterModalOpen(true);
+            }
+          }}
+          onOpenSponsorJoin={(planId) => {
+            setSponsorJoinPlanId(planId);
+            setSponsorJoinOpen(true);
           }}
         />
 
         {/* 4. Digital ID Card Preview / Modal Section */}
-        <section id="idcard-preview" className="py-8 max-w-xl mx-auto">
-          <div className="text-center mb-5">
-            <span className="bg-amber-100 text-amber-800 font-extrabold text-xs px-3 py-1 rounded-full uppercase tracking-wider inline-flex items-center gap-1">
+        <section id="idcard-preview" className="py-6 sm:py-8 max-w-xl mx-auto">
+          <div className="text-center mb-5 px-2">
+            <span className="bg-amber-100 text-amber-800 font-extrabold text-[11px] sm:text-xs px-3 py-1 rounded-full uppercase tracking-wider inline-flex items-center gap-1">
               <QrCode className="w-3.5 h-3.5 text-amber-600" />
               आधिकारिक डिजिटल पहचान पत्र
             </span>
-            <h2 className="text-2xl font-black text-slate-900 mt-1">
+            <h2 className="text-xl sm:text-2xl font-black text-slate-900 mt-1">
               3D डिजिटल आईडी कार्ड (Digital ID Card)
             </h2>
-            <p className="text-xs text-slate-600 mt-1 font-medium">
-              3D लाइव फायर रिंग, जल और शाही फ्रेम के साथ अपना व्यक्तिगत पहचान पत्र प्राप्त करें
+            <p className="text-[11px] sm:text-xs text-slate-600 mt-1 font-medium">
+              25 प्रीमियम 3D लाइव फ्रेम — नियॉन, 24K गोल्ड व रेनबो इफ़ेक्ट के साथ अपना डिजिटल पहचान पत्र प्राप्त करें
             </p>
           </div>
 
           <DigitalIdCard
             user={currentUser}
             isOwner={true}
-            onOpenRegister={() => setRegisterModalOpen(true)}
-            onOpenLogin={() => setLoginModalOpen(true)}
+            onOpenRegister={() => {
+              if (!currentUser) setRegisterModalOpen(true);
+            }}
+            onOpenLogin={() => {
+              if (!currentUser) setLoginModalOpen(true);
+            }}
             onSelectSponsor={(sId) => {
-              setPreFilledSponsorId(sId);
-              setRegisterModalOpen(true);
+              if (currentUser) {
+                setSponsorJoinPlanId('normal_10');
+                setSponsorJoinOpen(true);
+              } else {
+                setPreFilledSponsorId(sId);
+                setRegisterModalOpen(true);
+              }
             }}
             onUpdateUser={(updated) => setCurrentUser(updated)}
           />
@@ -561,8 +870,18 @@ export default function App() {
         onNavigatePlans={() => scrollToSection('plans')}
         onOpenIdCard={() => setIdCardModalOpen(true)}
         onOpenRegister={() => {
-          setPreSelectedPlanId('normal_10');
-          setRegisterModalOpen(true);
+          if (!currentUser) {
+            setPreSelectedPlanId('normal_10');
+            setRegisterModalOpen(true);
+          }
+        }}
+        onOpenSponsorJoin={() => {
+          setSponsorJoinPlanId('normal_10');
+          setSponsorJoinOpen(true);
+        }}
+        onOpenSocialChat={() => {
+          setDashboardTabReq((p) => ({ tab: 'iois', nonce: p.nonce + 1 }));
+          window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
         onOpenDashboard={() => {
           if (currentUser) {
@@ -577,27 +896,50 @@ export default function App() {
       />
 
       {/* MODALS */}
-      {/* 1. Registration Modal */}
-      <RegistrationModal
-        isOpen={registerModalOpen}
-        onClose={() => setRegisterModalOpen(false)}
-        services={systemSettings.services}
-        preSelectedPlanId={preSelectedPlanId}
-        preFilledSponsorId={preFilledSponsorId}
-        onRegisterSuccess={handleRegisterSuccess}
-        upiId={systemSettings.upiId}
-        upiName={systemSettings.upiName}
+      {/* 0. Home Page 7-Photo Slider Popup (ONLY on home view when NOT logged in & photos exist) */}
+      <HomeSliderPopup
+        photos={systemSettings.homeSliderPhotos || []}
+        isHomeVisible={!currentUser}
       />
 
-      {/* 2. Login Modal */}
-      <LoginModal
-        isOpen={loginModalOpen}
-        onClose={() => setLoginModalOpen(false)}
-        onLoginSuccess={handleLoginSuccess}
-        onSwitchToRegister={() => {
-          setRegisterModalOpen(true);
-        }}
-      />
+      {/* 1 & 2. Registration & Login Modals (STRICTLY hidden whenever a user is logged in) */}
+      {!currentUser && (
+        <>
+          <RegistrationModal
+            isOpen={registerModalOpen}
+            onClose={() => setRegisterModalOpen(false)}
+            services={systemSettings.services}
+            preSelectedPlanId={preSelectedPlanId}
+            preFilledSponsorId={preFilledSponsorId}
+            onRegisterSuccess={handleRegisterSuccess}
+            upiId={systemSettings.upiId}
+            upiName={systemSettings.upiName}
+          />
+
+          <LoginModal
+            isOpen={loginModalOpen}
+            onClose={() => setLoginModalOpen(false)}
+            onLoginSuccess={handleLoginSuccess}
+            onSwitchToRegister={() => {
+              setRegisterModalOpen(true);
+            }}
+          />
+        </>
+      )}
+
+      {/* Sponsor-Assisted Join Modal (Logged-in users add new members under their sponsor ID) */}
+      {currentUser && (
+        <SponsorJoinMemberModal
+          key={sponsorJoinOpen ? `sj-${sponsorJoinPlanId}` : 'sj-closed'}
+          isOpen={sponsorJoinOpen}
+          onClose={() => setSponsorJoinOpen(false)}
+          sponsor={currentUser}
+          services={systemSettings.services}
+          upiId={systemSettings.upiId}
+          upiName={systemSettings.upiName}
+          preSelectedPlanId={sponsorJoinPlanId}
+        />
+      )}
 
       {/* 3. Digital ID Card Popup Modal */}
       {idCardModalOpen && (
@@ -615,16 +957,21 @@ export default function App() {
                 isOwner={true}
                 onOpenRegister={() => {
                   setIdCardModalOpen(false);
-                  setRegisterModalOpen(true);
+                  if (!currentUser) setRegisterModalOpen(true);
                 }}
                 onOpenLogin={() => {
                   setIdCardModalOpen(false);
-                  setLoginModalOpen(true);
+                  if (!currentUser) setLoginModalOpen(true);
                 }}
                 onSelectSponsor={(sId) => {
-                  setPreFilledSponsorId(sId);
                   setIdCardModalOpen(false);
-                  setRegisterModalOpen(true);
+                  if (currentUser) {
+                    setSponsorJoinPlanId('normal_10');
+                    setSponsorJoinOpen(true);
+                  } else {
+                    setPreFilledSponsorId(sId);
+                    setRegisterModalOpen(true);
+                  }
                 }}
                 onUpdateUser={(updated) => setCurrentUser(updated)}
               />
@@ -652,20 +999,291 @@ export default function App() {
       <UserGuidelineModal
         isOpen={guidelinesOpen}
         onClose={() => setGuidelinesOpen(false)}
-        onOpenRegister={() => setRegisterModalOpen(true)}
+        isLoggedIn={Boolean(currentUser)}
+        onOpenRegister={() => {
+          if (!currentUser) setRegisterModalOpen(true);
+        }}
       />
 
-      {/* 7. Comprehensive Legal & Company Modal (About Us, Services, Contact Us, FAQ, Privacy Policy, Terms, Disclaimer) */}
+      {/* 7. Comprehensive Legal & Company Modal */}
       <LegalCompanyModal
         isOpen={legalModalOpen}
         onClose={() => setLegalModalOpen(false)}
         initialTab={legalModalTab}
         systemSettings={systemSettings}
+        isLoggedIn={Boolean(currentUser)}
         onSelectPlan={(planId) => {
-          setPreSelectedPlanId(planId);
-          setRegisterModalOpen(true);
+          if (currentUser) {
+            setSponsorJoinPlanId(planId);
+            setSponsorJoinOpen(true);
+          } else {
+            setPreSelectedPlanId(planId);
+            setRegisterModalOpen(true);
+          }
+        }}
+        onOpenSponsorJoin={(planId) => {
+          setSponsorJoinPlanId(planId || 'normal_10');
+          setSponsorJoinOpen(true);
         }}
       />
+
+      {/* 8. MANDATORY PASSWORD UPDATE POPUP (Sponsor-created account first login) */}
+      {currentUser?.mustUpdatePassword && (
+        <div className="fixed inset-0 z-80 flex items-center justify-center p-3 sm:p-4 bg-slate-950/90 backdrop-blur-md">
+          <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full overflow-hidden border-2 border-amber-400 animate-zoom-out-in">
+            <div className="bg-gradient-to-r from-amber-500 via-orange-600 to-rose-600 p-4 text-white">
+              <div className="flex items-center gap-2.5">
+                <KeyRound className="w-6 h-6 shrink-0" />
+                <div>
+                  <h3 className="text-sm sm:text-base font-black">नया सुरक्षित पासवर्ड सेट करें (अनिवार्य)</h3>
+                  <p className="text-[11px] text-amber-100">
+                    आपका अकाउंट स्पॉन्सर द्वारा जोड़ा गया है — सुरक्षा के लिए अभी अपना निजी पासवर्ड अपडेट करें।
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <form onSubmit={handleMandatoryPasswordSubmit} className="p-4 sm:p-5 space-y-3.5 text-xs">
+              <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-amber-950 font-semibold leading-relaxed">
+                ताकि आपका स्पॉन्सर या कोई अन्य व्यक्ति आपकी ID में लॉगिन न कर सके, कृपया तुरंत नया पासवर्ड बदलें और इसे किसी (Admin / Helpline सहित) से साझा न करें।
+              </div>
+
+              {pwdUpdateError && (
+                <div className="p-2.5 bg-rose-50 border border-rose-300 rounded-xl text-rose-700 font-bold">
+                  {pwdUpdateError}
+                </div>
+              )}
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">नया पासवर्ड (कम से कम 6 अक्षर) *</label>
+                <div className="relative">
+                  <input
+                    type={showNewPwd ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    value={newPwd}
+                    onChange={(e) => setNewPwd(e.target.value)}
+                    placeholder="नया सुरक्षित पासवर्ड दर्ज करें"
+                    className="w-full px-3.5 py-2.5 pr-10 rounded-xl border border-slate-300 text-xs font-bold focus:ring-2 focus:ring-amber-500 focus:outline-hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewPwd((v) => !v)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                  >
+                    {showNewPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">पासवर्ड की पुष्टि करें *</label>
+                <input
+                  type={showNewPwd ? 'text' : 'password'}
+                  required
+                  minLength={6}
+                  value={confirmPwd}
+                  onChange={(e) => setConfirmPwd(e.target.value)}
+                  placeholder="वही नया पासवर्ड दोबारा लिखें"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-bold focus:ring-2 focus:ring-amber-500 focus:outline-hidden"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  नया गुप्त सुरक्षा उत्तर (पासवर्ड रिकवरी हेतु, वैकल्पिक):
+                </label>
+                <input
+                  type="text"
+                  value={secAnswerPwd}
+                  onChange={(e) => setSecAnswerPwd(e.target.value)}
+                  placeholder="जैसे आपका जन्म स्थान या पसंदीदा शहर"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-semibold focus:ring-2 focus:ring-amber-500 focus:outline-hidden"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={isUpdatingPwd}
+                className="w-full py-3 bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-600 hover:to-orange-700 text-white font-black text-xs sm:text-sm rounded-xl shadow-lg active:scale-95 transition-all disabled:opacity-50"
+              >
+                {isUpdatingPwd ? 'अपडेट हो रहा है...' : 'नया पासवर्ड सुरक्षित करें व डैशबोर्ड खोलें'}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* 9. SINGLE-ACTIVE-DEVICE FORCE LOGOUT SECURITY WARNING MODAL */}
+      {forceLogoutMessage && (
+        <div className="fixed inset-0 z-90 flex items-center justify-center p-3 sm:p-4 bg-slate-950/90 backdrop-blur-md">
+          <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full overflow-hidden border-2 border-rose-500 animate-zoom-out-in">
+            <div className="bg-gradient-to-r from-rose-600 via-red-600 to-rose-700 p-4 text-white flex items-center gap-3">
+              <div className="w-10 h-10 rounded-2xl bg-white/20 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-6 h-6 text-amber-300" />
+              </div>
+              <div>
+                <h3 className="text-sm sm:text-base font-black">नए डिवाइस पर लॉगिन सुरक्षा सूचना</h3>
+                <p className="text-[11px] text-rose-100 font-semibold">Single-Active-Device Security Alert</p>
+              </div>
+            </div>
+
+            <div className="p-4 sm:p-5 space-y-4 text-xs">
+              <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-2xl text-rose-950 font-bold leading-relaxed whitespace-pre-wrap">
+                {forceLogoutMessage}
+              </div>
+
+              <div className="p-3 bg-amber-50 border border-amber-300 rounded-2xl text-amber-950 space-y-1">
+                <p className="font-black text-[11px] text-rose-700 uppercase">जरूरी गोपनीयता नियम:</p>
+                <p className="text-[11px] font-semibold leading-relaxed">
+                  अपना पासवर्ड, OTP या PIN किसी के साथ साझा न करें — न आधिकारिक टीम Admin के साथ, न किसी अधिकारी के साथ और न ही आधिकारिक HELP LINE पर। अपनी गोपनीयता अपने हाथ में सुरक्षित रखें।
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setForceLogoutMessage(null)}
+                className="w-full py-3 bg-slate-900 hover:bg-slate-800 text-white font-black text-xs sm:text-sm rounded-xl shadow-md active:scale-95 transition-all"
+              >
+                ठीक है, मैं समझ गया
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 10. INCOMPLETE / UN-SYNCED REGISTRATION RETRY POPUP */}
+      {pendingSyncPrompt && (
+        <div className="fixed inset-0 z-90 flex items-center justify-center p-3 sm:p-4 bg-slate-950/85 backdrop-blur-md">
+          <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full overflow-hidden border-2 border-amber-500 animate-zoom-out-in">
+            <div className="bg-gradient-to-r from-amber-500 via-orange-500 to-amber-600 p-4 text-white flex items-center gap-3">
+              <div className="w-10 h-10 rounded-2xl bg-white/20 flex items-center justify-center shrink-0">
+                <RefreshCw className={`w-5 h-5 ${isRetryingSync ? 'animate-spin' : ''}`} />
+              </div>
+              <div>
+                <h3 className="text-sm sm:text-base font-black">अधूरा रजिस्ट्रेशन / सर्वर सिंक रीट्राई</h3>
+                <p className="text-[11px] text-amber-100 font-semibold">
+                  आपका डेटा लोकल स्टोरेज में सुरक्षित है — सर्वर से सिंक करें
+                </p>
+              </div>
+            </div>
+
+            <div className="p-4 sm:p-5 space-y-3.5 text-xs">
+              <div className="p-3 bg-amber-50 border border-amber-200 rounded-2xl text-amber-950 font-semibold leading-relaxed">
+                पिछला रजिस्ट्रेशन या सेशन डेटा अभी सर्वर से पूरी तरह सिंक नहीं हो पाया था। लॉगआउट करने के बजाय आपका डेटा सुरक्षित रखा गया है:
+              </div>
+
+              <div className="space-y-2 max-h-40 overflow-y-auto">
+                {pendingSyncPrompt.items.map((item) => (
+                  <div key={item.tempId} className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                    <p className="font-black text-slate-900">
+                      {item.user?.name || item.payload?.name || 'Pending User'}{' '}
+                      {item.user?.memberId && (
+                        <span className="font-mono text-blue-700">({item.user.memberId})</span>
+                      )}
+                    </p>
+                    <p className="text-[11px] text-slate-600">
+                      {item.user?.email || item.payload?.email || ''} • {item.reason}
+                    </p>
+                  </div>
+                ))}
+                {pendingSyncPrompt.items.length === 0 && pendingSyncPrompt.cachedUser && (
+                  <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                    <p className="font-black text-slate-900">
+                      {pendingSyncPrompt.cachedUser.name} ({pendingSyncPrompt.cachedUser.memberId})
+                    </p>
+                    <p className="text-[11px] text-slate-600">
+                      लोकल कैश प्रोफ़ाइल सर्वर के साथ सिंक के लिए तैयार है।
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              {syncRetryStatus && (
+                <div className="p-2.5 rounded-xl bg-blue-50 border border-blue-200 text-blue-900 font-bold">
+                  {syncRetryStatus}
+                </div>
+              )}
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <button
+                  type="button"
+                  onClick={handleRetryIncompleteSync}
+                  disabled={isRetryingSync}
+                  className="flex-1 py-3 px-4 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-black rounded-xl shadow-md flex items-center justify-center gap-1.5 active:scale-95 transition-all disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-4 h-4 ${isRetryingSync ? 'animate-spin' : ''}`} />
+                  <span>{isRetryingSync ? 'सिंक हो रहा है...' : 'अभी सर्वर से सिंक रीट्राई करें'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPendingSyncPrompt(null)}
+                  className="py-2.5 px-4 border border-slate-300 text-slate-700 font-bold rounded-xl hover:bg-slate-50"
+                >
+                  बाद में
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 11. REJECTED ACCOUNT REASON POPUP (Shown on EVERY login / refresh for rejected members) */}
+      {rejectionPopupUser && (
+        <div className="fixed inset-0 z-90 flex items-center justify-center p-3 sm:p-4 bg-slate-950/90 backdrop-blur-md">
+          <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full overflow-hidden border-2 border-rose-600 animate-zoom-out-in">
+            <div className="bg-gradient-to-r from-rose-700 via-red-600 to-rose-700 p-4 text-white flex items-center gap-3">
+              <div className="w-10 h-10 rounded-2xl bg-white/20 flex items-center justify-center shrink-0">
+                <XCircle className="w-6 h-6 text-amber-200" />
+              </div>
+              <div>
+                <h3 className="text-sm sm:text-base font-black">अकाउंट सत्यापन अस्वीकृत (KYC Rejected)</h3>
+                <p className="text-[11px] text-rose-100 font-mono font-bold">
+                  ID: {rejectionPopupUser.memberId} • {rejectionPopupUser.name}
+                </p>
+              </div>
+            </div>
+
+            <div className="p-4 sm:p-5 space-y-3.5 text-xs">
+              <div className="p-3.5 bg-rose-50 border-2 border-rose-200 rounded-2xl space-y-1.5">
+                <p className="text-[11px] font-black uppercase text-rose-700 tracking-wide">
+                  रिजेक्ट करने की वजह (Rejection Reason):
+                </p>
+                <p className="text-sm font-black text-rose-950 leading-relaxed whitespace-pre-wrap">
+                  {rejectionPopupUser.rejectionReason ||
+                    'पेमेंट सत्यापन में विसंगति या अधूरा स्क्रीनशॉट पाया गया है।'}
+                </p>
+              </div>
+
+              <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-amber-950 font-semibold leading-relaxed">
+                आपका पूरा डेटा सुरक्षित है (डिलीट नहीं किया गया है)। कृपया सही पेमेंट स्क्रीनशॉट व UTR नंबर सीधे Admin Support Chat में भेजकर दोबारा सत्यापन करवाएं।
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRejectionPopupUser(null);
+                    setDashboardTabReq((prev) => ({ tab: 'chat', nonce: prev.nonce + 1 }));
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                  className="flex-1 py-3 px-4 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-black rounded-xl shadow-md flex items-center justify-center gap-1.5 active:scale-95 transition-all"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  <span>📩 Admin Support Chat पर जाएं</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRejectionPopupUser(null)}
+                  className="py-2.5 px-4 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl"
+                >
+                  बंद करें
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

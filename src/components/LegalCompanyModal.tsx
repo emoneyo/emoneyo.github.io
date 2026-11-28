@@ -21,8 +21,9 @@ import {
   MessageSquare,
   Award,
 } from 'lucide-react';
-import { SystemSettings, PlanService } from '../types';
+import { SystemSettings } from '../types';
 import { EmoLogo } from './EmoLogo';
+import { api } from '../services/api';
 
 export type PolicyTabType = 'about' | 'services' | 'contact' | 'faq' | 'privacy' | 'terms' | 'disclaimer';
 
@@ -32,6 +33,8 @@ interface LegalCompanyModalProps {
   initialTab?: PolicyTabType;
   systemSettings: SystemSettings;
   onSelectPlan?: (planId: string) => void;
+  isLoggedIn?: boolean;
+  onOpenSponsorJoin?: (planId: string) => void;
 }
 
 export const LegalCompanyModal: React.FC<LegalCompanyModalProps> = ({
@@ -40,6 +43,8 @@ export const LegalCompanyModal: React.FC<LegalCompanyModalProps> = ({
   initialTab = 'about',
   systemSettings,
   onSelectPlan,
+  isLoggedIn = false,
+  onOpenSponsorJoin,
 }) => {
   const [activeTab, setActiveTab] = useState<PolicyTabType>(initialTab);
 
@@ -51,6 +56,7 @@ export const LegalCompanyModal: React.FC<LegalCompanyModalProps> = ({
   const [contactMessage, setContactMessage] = useState('');
   const [isSending, setIsSending] = useState(false);
   const [sendSuccess, setSendSuccess] = useState(false);
+  const [sendError, setSendError] = useState('');
 
   // Sync initial tab when reopened
   React.useEffect(() => {
@@ -59,20 +65,35 @@ export const LegalCompanyModal: React.FC<LegalCompanyModalProps> = ({
 
   if (!isOpen) return null;
 
-  const handleSendMessage = (e: React.FormEvent) => {
+  const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!contactName.trim() || !contactMessage.trim()) return;
 
     setIsSending(true);
-    setTimeout(() => {
+    setSendError('');
+    try {
+      const res = await api.submitContact({
+        name: contactName.trim(),
+        email: contactEmail.trim(),
+        phone: contactPhone.trim(),
+        subject: contactSubject,
+        message: contactMessage.trim(),
+      });
+      if (res.success) {
+        setSendSuccess(true);
+        setContactName('');
+        setContactEmail('');
+        setContactPhone('');
+        setContactMessage('');
+        setTimeout(() => setSendSuccess(false), 5000);
+      } else {
+        setSendError(res.message || 'संदेश भेजने में त्रुटि आई।');
+      }
+    } catch {
+      setSendError('सर्वर से संपर्क करने में समस्या आई। कृपया पुनः प्रयास करें।');
+    } finally {
       setIsSending(false);
-      setSendSuccess(true);
-      setContactName('');
-      setContactEmail('');
-      setContactPhone('');
-      setContactMessage('');
-      setTimeout(() => setSendSuccess(false), 4000);
-    }, 600);
+    }
   };
 
   const tabs: Array<{ id: PolicyTabType; label: string; icon: React.ReactNode }> = [
@@ -159,67 +180,90 @@ export const LegalCompanyModal: React.FC<LegalCompanyModalProps> = ({
                   <Users className="w-5 h-5 text-blue-600" />
                   <span>संस्थापक एवं नेतृत्व टीम (Founder & Management Team)</span>
                 </h4>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {/* Founder Profile Card with Photo */}
-                  <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm flex items-start gap-4 hover:border-blue-300 transition-all">
-                    <div className="relative shrink-0">
-                      <div className="w-20 h-20 rounded-2xl bg-gradient-to-tr from-amber-400 via-blue-600 to-indigo-600 p-0.5 shadow-md">
-                        <img
-                          src="https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=250&auto=format&fit=crop&q=80"
-                          alt="Vikas Kumar"
-                          className="w-full h-full object-cover rounded-2xl"
-                        />
-                      </div>
-                      <span className="absolute -bottom-1 -right-1 bg-emerald-500 text-white rounded-full p-0.5 shadow-sm">
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                      </span>
-                    </div>
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-1.5">
-                        <h5 className="font-black text-slate-900 text-sm sm:text-base">विकास कुमार (Vikas Kumar)</h5>
-                      </div>
-                      <p className="text-[11px] font-bold text-blue-600 uppercase tracking-wide">
-                        संस्थापक एवं मुख्य कार्यकारी (Founder & CEO)
-                      </p>
-                      <p className="text-xs text-slate-600 leading-snug">
-                        डिजिटल नेटवर्किंग, फिनटेक समाधान एवं कम्यूनिटी बिल्डिंग में 5+ वर्षों का अनुभव।
-                      </p>
-                      <div className="pt-1 flex items-center gap-2 text-[11px] font-semibold text-slate-500">
-                        <Mail className="w-3 h-3 text-blue-600" />
-                        <span>newuserhelpline@gmail.com</span>
-                      </div>
-                    </div>
-                  </div>
+                {(() => {
+                  const founder = systemSettings.leaderProfiles?.founder || {
+                    name: 'विकास कुमार (Vikas Kumar)',
+                    role: 'संस्थापक एवं मुख्य कार्यकारी (Founder & CEO)',
+                    bio: 'डिजिटल नेटवर्किंग, फिनटेक समाधान एवं कम्यूनिटी बिल्डिंग में 5+ वर्षों का अनुभव।',
+                    contact: 'newuserhelpline@gmail.com',
+                    dp: './emoneyo-logo.png',
+                  };
+                  const support = systemSettings.leaderProfiles?.support || {
+                    name: 'EmoneyO ऑपरेशंस व सपोर्ट टीम',
+                    role: '24x7 वेरिफिकेशन व तकनीकी सुरक्षा डेस्क',
+                    bio: 'सदस्यों के पेमेंट स्क्रीनशॉट की पुष्टि, मल्टी-डिवाइस सुरक्षा तथा टेलीग्राम सपोर्ट का निर्वहन।',
+                    contact: '@NEWUSERHELPLINE (Telegram)',
+                    dp: './emoneyo-logo.png',
+                  };
 
-                  {/* Operational Support & Technical Team */}
-                  <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm flex items-start gap-4 hover:border-blue-300 transition-all">
-                    <div className="relative shrink-0">
-                      <div className="w-20 h-20 rounded-2xl bg-gradient-to-tr from-emerald-400 via-teal-500 to-blue-600 p-0.5 shadow-md">
-                        <img
-                          src="https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=250&auto=format&fit=crop&q=80"
-                          alt="EmoneyO Support Desk"
-                          className="w-full h-full object-cover rounded-2xl"
-                        />
+                  return (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {/* Founder Profile Card with Photo */}
+                      <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm flex items-start gap-4 hover:border-blue-300 transition-all">
+                        <div className="relative shrink-0">
+                          <div className="w-20 h-20 rounded-2xl bg-gradient-to-tr from-amber-400 via-blue-600 to-indigo-600 p-0.5 shadow-md">
+                            <img
+                              src={founder.dp || './emoneyo-logo.png'}
+                              alt={founder.name}
+                              className="w-full h-full object-cover rounded-2xl bg-slate-900"
+                            />
+                          </div>
+                          <span className="absolute -bottom-1 -right-1 bg-emerald-500 text-white rounded-full p-0.5 shadow-sm">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                          </span>
+                        </div>
+                        <div className="space-y-1 flex-1 min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <h5 className="font-black text-slate-900 text-sm sm:text-base truncate">{founder.name}</h5>
+                          </div>
+                          <p className="text-[11px] font-bold text-blue-600 uppercase tracking-wide">
+                            {founder.role}
+                          </p>
+                          <p className="text-xs text-slate-600 leading-snug">
+                            {founder.bio}
+                          </p>
+                          {founder.contact && (
+                            <div className="pt-1 flex items-center gap-2 text-[11px] font-semibold text-slate-500 truncate">
+                              <Mail className="w-3 h-3 text-blue-600 shrink-0" />
+                              <span className="truncate">{founder.contact}</span>
+                            </div>
+                          )}
+                        </div>
                       </div>
-                      <span className="absolute -bottom-1 -right-1 bg-blue-500 text-white rounded-full p-0.5 shadow-sm">
-                        <ShieldCheck className="w-3.5 h-3.5" />
-                      </span>
-                    </div>
-                    <div className="space-y-1">
-                      <h5 className="font-black text-slate-900 text-sm sm:text-base">EmoneyO ऑपरेशंस व सपोर्ट टीम</h5>
-                      <p className="text-[11px] font-bold text-emerald-600 uppercase tracking-wide">
-                        24x7 वेरिफिकेशन व तकनीकी सुरक्षा डेस्क
-                      </p>
-                      <p className="text-xs text-slate-600 leading-snug">
-                        सदस्यों के पेमेंट स्क्रीनशॉट की पुष्टि, मल्टी-डिवाइस सुरक्षा तथा टेलीग्राम सपोर्ट का निर्वहन।
-                      </p>
-                      <div className="pt-1 flex items-center gap-2 text-[11px] font-semibold text-slate-500">
-                        <Send className="w-3 h-3 text-sky-500" />
-                        <span>@NEWUSERHELPLINE (Telegram)</span>
+
+                      {/* Operational Support & Technical Team */}
+                      <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm flex items-start gap-4 hover:border-blue-300 transition-all">
+                        <div className="relative shrink-0">
+                          <div className="w-20 h-20 rounded-2xl bg-gradient-to-tr from-emerald-400 via-teal-500 to-blue-600 p-0.5 shadow-md">
+                            <img
+                              src={support.dp || './emoneyo-logo.png'}
+                              alt={support.name}
+                              className="w-full h-full object-cover rounded-2xl bg-slate-900"
+                            />
+                          </div>
+                          <span className="absolute -bottom-1 -right-1 bg-blue-500 text-white rounded-full p-0.5 shadow-sm">
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                          </span>
+                        </div>
+                        <div className="space-y-1 flex-1 min-w-0">
+                          <h5 className="font-black text-slate-900 text-sm sm:text-base truncate">{support.name}</h5>
+                          <p className="text-[11px] font-bold text-emerald-600 uppercase tracking-wide">
+                            {support.role}
+                          </p>
+                          <p className="text-xs text-slate-600 leading-snug">
+                            {support.bio}
+                          </p>
+                          {support.contact && (
+                            <div className="pt-1 flex items-center gap-2 text-[11px] font-semibold text-slate-500 truncate">
+                              <Send className="w-3 h-3 text-sky-500 shrink-0" />
+                              <span className="truncate">{support.contact}</span>
+                            </div>
+                          )}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                </div>
+                  );
+                })()}
               </div>
 
               {/* Core Values */}
@@ -299,11 +343,15 @@ export const LegalCompanyModal: React.FC<LegalCompanyModalProps> = ({
                     <button
                       onClick={() => {
                         onClose();
-                        if (onSelectPlan) onSelectPlan('normal_10');
+                        if (isLoggedIn) {
+                          onOpenSponsorJoin?.('normal_10');
+                        } else if (onSelectPlan) {
+                          onSelectPlan('normal_10');
+                        }
                       }}
                       className="mt-3 w-full py-1.5 bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs rounded-xl transition-all"
                     >
-                      ₹10 से चुनें
+                      {isLoggedIn ? 'नया मेंबर जोड़ें (₹10)' : '₹10 से चुनें'}
                     </button>
                   </div>
 
@@ -320,11 +368,15 @@ export const LegalCompanyModal: React.FC<LegalCompanyModalProps> = ({
                     <button
                       onClick={() => {
                         onClose();
-                        if (onSelectPlan) onSelectPlan('normal_50');
+                        if (isLoggedIn) {
+                          onOpenSponsorJoin?.('normal_50');
+                        } else if (onSelectPlan) {
+                          onSelectPlan('normal_50');
+                        }
                       }}
                       className="mt-3 w-full py-1.5 bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs rounded-xl transition-all"
                     >
-                      ₹50 से चुनें
+                      {isLoggedIn ? 'नया मेंबर जोड़ें (₹50)' : '₹50 से चुनें'}
                     </button>
                   </div>
 
@@ -341,11 +393,15 @@ export const LegalCompanyModal: React.FC<LegalCompanyModalProps> = ({
                     <button
                       onClick={() => {
                         onClose();
-                        if (onSelectPlan) onSelectPlan('normal_100');
+                        if (isLoggedIn) {
+                          onOpenSponsorJoin?.('normal_100');
+                        } else if (onSelectPlan) {
+                          onSelectPlan('normal_100');
+                        }
                       }}
                       className="mt-3 w-full py-1.5 bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs rounded-xl transition-all"
                     >
-                      ₹100 से चुनें
+                      {isLoggedIn ? 'नया मेंबर जोड़ें (₹100)' : '₹100 से चुनें'}
                     </button>
                   </div>
                 </div>
@@ -384,11 +440,15 @@ export const LegalCompanyModal: React.FC<LegalCompanyModalProps> = ({
                     <button
                       onClick={() => {
                         onClose();
-                        if (onSelectPlan) onSelectPlan('fast_100');
+                        if (isLoggedIn) {
+                          onOpenSponsorJoin?.('fast_100');
+                        } else if (onSelectPlan) {
+                          onSelectPlan('fast_100');
+                        }
                       }}
                       className="mt-3 w-full py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl transition-all"
                     >
-                      ₹100 Fast चुनें
+                      {isLoggedIn ? 'नया मेंबर जोड़ें (₹100 Fast)' : '₹100 Fast चुनें'}
                     </button>
                   </div>
 
@@ -405,11 +465,15 @@ export const LegalCompanyModal: React.FC<LegalCompanyModalProps> = ({
                     <button
                       onClick={() => {
                         onClose();
-                        if (onSelectPlan) onSelectPlan('fast_500');
+                        if (isLoggedIn) {
+                          onOpenSponsorJoin?.('fast_500');
+                        } else if (onSelectPlan) {
+                          onSelectPlan('fast_500');
+                        }
                       }}
                       className="mt-3 w-full py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl transition-all"
                     >
-                      ₹500 Fast चुनें
+                      {isLoggedIn ? 'नया मेंबर जोड़ें (₹500 Fast)' : '₹500 Fast चुनें'}
                     </button>
                   </div>
 
@@ -426,11 +490,15 @@ export const LegalCompanyModal: React.FC<LegalCompanyModalProps> = ({
                     <button
                       onClick={() => {
                         onClose();
-                        if (onSelectPlan) onSelectPlan('fast_1000');
+                        if (isLoggedIn) {
+                          onOpenSponsorJoin?.('fast_1000');
+                        } else if (onSelectPlan) {
+                          onSelectPlan('fast_1000');
+                        }
                       }}
                       className="mt-3 w-full py-1.5 bg-gradient-to-r from-blue-600 to-indigo-600 text-white font-bold text-xs rounded-xl transition-all"
                     >
-                      ₹1000 Fast चुनें
+                      {isLoggedIn ? 'नया मेंबर जोड़ें (₹1000 VIP)' : '₹1000 Fast चुनें'}
                     </button>
                   </div>
                 </div>
@@ -557,6 +625,12 @@ export const LegalCompanyModal: React.FC<LegalCompanyModalProps> = ({
                     फॉर्म भरें, हमारी सपोर्ट टीम आपसे तत्काल संपर्क करेगी।
                   </p>
 
+                  {sendError && (
+                    <div className="mb-3 p-3 bg-rose-50 border border-rose-300 rounded-xl text-rose-700 text-xs font-bold flex items-center gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      <span>{sendError}</span>
+                    </div>
+                  )}
                   {sendSuccess ? (
                     <div className="p-4 bg-emerald-100 border border-emerald-300 rounded-xl text-emerald-800 text-center space-y-1">
                       <CheckCircle2 className="w-6 h-6 text-emerald-600 mx-auto" />

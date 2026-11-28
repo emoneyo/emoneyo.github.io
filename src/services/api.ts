@@ -1,4 +1,30 @@
-import { User, SystemSettings, ReferralMember, ChatMessage, DeviceSession } from '../types';
+import {
+  User,
+  SystemSettings,
+  ReferralMember,
+  ChatMessage,
+  DeviceSession,
+  DirectMessage,
+  SocialGroup,
+  GroupMessage,
+  SocialPost,
+  ContactInquiry,
+  AuditLogEntry,
+  IncompleteRegistrationRecord,
+} from '../types';
+import {
+  fetchCloudSettings,
+  saveCloudSettings,
+  saveMemberToCloud,
+  getCloudPublicProfile,
+  saveContactInquiryToCloud,
+  fetchOwnedCloudMembers,
+  saveAuditLogToCloud,
+  fetchAllCloudDataForAdmin,
+  isCurrentAuthAdmin,
+} from './firebaseSync';
+import { auth, getSheetsAccessToken } from '../firebase';
+import { upsertSingleMemberInGoogleSheet } from './googleSheets';
 
 // Default EmoneyO Settings
 const defaultSettings: SystemSettings = {
@@ -97,13 +123,32 @@ const defaultSettings: SystemSettings = {
       ],
     },
   ],
+  leaderProfiles: {
+    founder: {
+      name: 'विकास कुमार (Vikas Kumar)',
+      role: 'संस्थापक एवं मुख्य कार्यकारी (Founder & CEO)',
+      bio: 'डिजिटल नेटवर्किंग, फिनटेक समाधान एवं कम्यूनिटी बिल्डिंग में 5+ वर्षों का अनुभव।',
+      contact: 'newuserhelpline@gmail.com',
+      dp: './emoneyo-logo.png',
+    },
+    support: {
+      name: 'EmoneyO ऑपरेशंस व सपोर्ट टीम',
+      role: '24x7 वेरिफिकेशन व तकनीकी सुरक्षा डेस्क',
+      bio: 'सदस्यों के पेमेंट स्क्रीनशॉट की पुष्टि, सिंगल-डिवाइस सुरक्षा तथा IOIS CHAT & HELP का निर्वहन।',
+      contact: '@NEWUSERHELPLINE (Telegram)',
+      dp: './emoneyo-logo.png',
+    },
+  },
+  homeSliderPhotos: [],
 };
 
 const defaultAdminUser: User = {
   memberId: 'EMO10ADMIN01',
+  username: 'vikas_admin',
   name: 'Vikas Kumar (Founder)',
   email: 'newuserhelpline@gmail.com',
   phone: '8877490845',
+  bio: 'Founder & Managing Head at EmoneyO (EARN MONEY ONLINE). Help & Official Updates via IOIS CHAT & HELP.',
   paymentAddress: '8877490845@spicepay',
   accountHolderType: 'self',
   planId: 'fast_1000',
@@ -111,13 +156,18 @@ const defaultAdminUser: User = {
   planAmount: 1000,
   sponsorId: 'SYSTEM',
   sponsorName: 'EmoneyO Official Head Office',
-  profilePic: '',
+  profilePic: './emoneyo-logo.png',
   personalQrLink: 'upi://pay?pa=8877490845@spicepay&pn=Vikas%20Kumar',
-  avatarFrame: 'fire',
+  avatarFrame: 'royal_gold_wings',
   privacySettings: { hidePhone: false, hidePayment: false, hideEmail: false, hideSponsor: false },
   verificationStatus: 'approved',
   canShareReferral: true,
   registrationDate: '2025-01-01T10:00:00.000Z',
+  friends: [],
+  friendRequestsSent: [],
+  friendRequestsReceived: [],
+  profileViewsCount: 0,
+  profileViewers: [],
   activeDevices: [
     {
       deviceId: 'admin-dev-01',
@@ -141,12 +191,71 @@ const defaultAdminUser: User = {
   },
 };
 
-// Client-side LocalStorage DB for GitHub Pages / Static Hosting
+// Client-side LocalStorage DB fallback for static hosting
 const STORAGE_KEYS = {
   USERS: 'emo_db_users_v2',
   SETTINGS: 'emo_db_settings_v2',
   MESSAGES: 'emo_db_messages_v2',
+  CONTACTS: 'emo_db_contacts_v2',
+  AUDIT_LOGS: 'emo_db_audit_logs_v1',
+  INCOMPLETE_REGS: 'emo_pending_registrations_v1',
 };
+
+function getLocalAuditLogs(): AuditLogEntry[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.AUDIT_LOGS);
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveAuditEntryLocally(entry: AuditLogEntry) {
+  try {
+    const logs = getLocalAuditLogs();
+    if (!logs.some((l) => l.id === entry.id)) {
+      logs.unshift(entry);
+      localStorage.setItem(STORAGE_KEYS.AUDIT_LOGS, JSON.stringify(logs.slice(0, 400)));
+    }
+  } catch {
+    // ignore quota issues
+  }
+}
+
+function readIncompleteRegs(): IncompleteRegistrationRecord[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.INCOMPLETE_REGS);
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeIncompleteRegs(items: IncompleteRegistrationRecord[]) {
+  try {
+    if (items.length === 0) {
+      localStorage.removeItem(STORAGE_KEYS.INCOMPLETE_REGS);
+    } else {
+      localStorage.setItem(STORAGE_KEYS.INCOMPLETE_REGS, JSON.stringify(items.slice(0, 20)));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function addIncompleteReg(rec: IncompleteRegistrationRecord) {
+  const existing = readIncompleteRegs().filter((r) => r.tempId !== rec.tempId);
+  existing.unshift(rec);
+  writeIncompleteRegs(existing);
+}
+
+function removeIncompleteReg(tempIdOrMemberId: string) {
+  const clean = String(tempIdOrMemberId || '').trim().toUpperCase();
+  const next = readIncompleteRegs().filter(
+    (r) => r.tempId.toUpperCase() !== clean && (r.user?.memberId || '').toUpperCase() !== clean
+  );
+  writeIncompleteRegs(next);
+}
 
 function getLocalUsers(): User[] {
   try {
@@ -162,12 +271,45 @@ function getLocalUsers(): User[] {
   }
 }
 
-function saveLocalUsers(users: User[]) {
+function saveLocalUsers(users: User[], protectMemberId?: string) {
   try {
     localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(users));
   } catch (e) {
-    console.error('Local save error', e);
+    try {
+      // Auto-compact heavy screenshots from non-active records if browser quota is tight
+      const activeId = (protectMemberId || localStorage.getItem('emo_active_member_id') || '').toUpperCase();
+      const compacted = users.map((u) => {
+        if (u.memberId.toUpperCase() === activeId) return u;
+        return {
+          ...u,
+          paymentScreenshot: u.paymentScreenshot && u.paymentScreenshot.length > 60000 ? undefined : u.paymentScreenshot,
+        };
+      });
+      localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(compacted));
+    } catch (e2) {
+      console.error('Local save error', e, e2);
+    }
   }
+}
+
+function upsertLocalUser(user: User, extras?: { password?: string; securityAnswer?: string; paymentScreenshot?: string }) {
+  if (!user || !user.memberId) return;
+  const users = getLocalUsers();
+  const idx = users.findIndex((u) => u.memberId.toUpperCase() === user.memberId.toUpperCase());
+  const existing: any = idx !== -1 ? users[idx] : {};
+  const merged: any = {
+    ...existing,
+    ...user,
+    password: extras?.password || (user as any).password || existing.password,
+    securityAnswer: extras?.securityAnswer || (user as any).securityAnswer || existing.securityAnswer,
+    paymentScreenshot: extras?.paymentScreenshot || user.paymentScreenshot || existing.paymentScreenshot,
+  };
+  if (idx !== -1) {
+    users[idx] = merged;
+  } else {
+    users.push(merged);
+  }
+  saveLocalUsers(users, user.memberId);
 }
 
 function getLocalSettings(): SystemSettings {
@@ -177,7 +319,14 @@ function getLocalSettings(): SystemSettings {
       localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(defaultSettings));
       return defaultSettings;
     }
-    return JSON.parse(raw);
+    const parsed = JSON.parse(raw);
+    if (!parsed.leaderProfiles) {
+      parsed.leaderProfiles = defaultSettings.leaderProfiles;
+    }
+    if (!Array.isArray(parsed.homeSliderPhotos)) {
+      parsed.homeSliderPhotos = [];
+    }
+    return parsed;
   } catch {
     return defaultSettings;
   }
@@ -208,7 +357,6 @@ function saveLocalMessages(msgs: ChatMessage[]) {
   }
 }
 
-// Generate unique ID
 function generateMemberIdLocal(users: User[], name: string, planAmount: number): string {
   const parts = name.trim().split(/\s+/);
   let initials = 'XX';
@@ -229,109 +377,219 @@ function generateMemberIdLocal(users: User[], name: string, planAmount: number):
   return candidate;
 }
 
-// Check if we are running on a static host (GitHub Pages, etc.)
 export const isStaticHost =
   typeof window !== 'undefined' &&
   (window.location.hostname.endsWith('github.io') ||
-    window.location.hostname === 'localhost' && window.location.port !== '3000');
+    (window.location.hostname === 'localhost' && window.location.port !== '3000'));
 
-// Safe fetch wrapper that falls back to static mode if /api returns 404 or fails
+// Safe fetch: parses JSON error responses from Express directly, falls back to localStorage only on network/404-HTML
 async function safeFetch(url: string, options?: RequestInit): Promise<any> {
-  try {
-    const res = await fetch(url, options);
-    // If response is HTML (like GitHub 404 page) or 404, throw to trigger fallback
-    const contentType = res.headers.get('content-type') || '';
-    if (!res.ok || contentType.includes('text/html')) {
-      throw new Error(`Endpoint returned status ${res.status}`);
-    }
+  const res = await fetch(url, options);
+  const contentType = res.headers.get('content-type') || '';
+  if (contentType.includes('application/json')) {
     return await res.json();
-  } catch (err) {
-    throw err;
   }
+  if (!res.ok || contentType.includes('text/html')) {
+    throw new Error(`Endpoint unavailable (${res.status})`);
+  }
+  return await res.json();
 }
 
-// Unified API Service
 export const api = {
-  // 1. Get System Settings
+  // 1. System Settings (Express + Firestore Cloud fallback)
   async getSettings(): Promise<{ success: boolean; settings: SystemSettings }> {
+    let serverSettings: SystemSettings | null = null;
     try {
-      return await safeFetch('/api/settings');
+      const res = await safeFetch('/api/settings');
+      if (res?.success && res.settings) serverSettings = res.settings;
     } catch {
-      return { success: true, settings: getLocalSettings() };
+      // static fallback below
     }
+
+    try {
+      const cloud = await fetchCloudSettings();
+      if (cloud) {
+        const merged: SystemSettings = {
+          ...(serverSettings || getLocalSettings()),
+          ...cloud,
+        };
+        saveLocalSettings(merged);
+        return { success: true, settings: merged };
+      }
+    } catch {
+      // keep server/local settings if offline
+    }
+
+    return { success: true, settings: serverSettings || getLocalSettings() };
   },
 
-  // 2. Check Sponsor ID
+  // 2. Check Sponsor ID (Express -> Firestore publicProfiles -> localStorage)
   async checkSponsor(sponsorId: string): Promise<{ success: boolean; sponsor?: any; message?: string }> {
     const trimmed = sponsorId.trim().toUpperCase();
     try {
-      return await safeFetch(`/api/sponsor/check/${encodeURIComponent(trimmed)}`);
+      const serverRes = await safeFetch(`/api/sponsor/check/${encodeURIComponent(trimmed)}`);
+      if (serverRes?.success) return serverRes;
     } catch {
-      // Fallback in static / GitHub Pages environment
-      if (
-        trimmed === 'SYSTEM' ||
-        trimmed === 'EMO' ||
-        trimmed === 'EMOADMIN' ||
-        trimmed === 'EMO10ADMIN01'
-      ) {
-        return {
-          success: true,
-          sponsor: {
-            memberId: 'EMO10ADMIN01',
-            name: 'EMO Official Head Office',
-            status: 'approved',
-            planName: 'Platform Official',
-          },
-        };
-      }
-      const users = getLocalUsers();
-      const found = users.find((u) => u.memberId.toUpperCase() === trimmed);
-      if (!found) {
-        return {
-          success: false,
-          message: 'यह स्पॉन्सर आईडी मान्य नहीं है। कृपया सही स्पॉन्सर आईडी दर्ज करें या हेड ऑफिस आईडी का उपयोग करें।',
-        };
-      }
+      // fallback below
+    }
+
+    if (trimmed === 'SYSTEM' || trimmed === 'EMO' || trimmed === 'EMOADMIN' || trimmed === 'EMO10ADMIN01') {
       return {
         success: true,
         sponsor: {
-          memberId: found.memberId,
-          name: found.name,
-          status: found.verificationStatus,
-          planName: found.planName,
-          phone: found.privacySettings?.hidePhone ? '********' : found.phone,
+          memberId: 'EMO10ADMIN01',
+          name: 'EmoneyO Official Head Office',
+          status: 'approved',
+          planName: 'Platform Official',
         },
       };
     }
+
+    try {
+      const cloudProfile = await getCloudPublicProfile(trimmed);
+      if (cloudProfile) {
+        return {
+          success: true,
+          sponsor: {
+            memberId: cloudProfile.memberId,
+            username: cloudProfile.username,
+            name: cloudProfile.name,
+            status: cloudProfile.verificationStatus,
+            planName: cloudProfile.planName,
+            profilePic: cloudProfile.profilePic || '',
+            avatarFrame: cloudProfile.avatarFrame || 'rainbow_vortex',
+          },
+        };
+      }
+    } catch {
+      // ignore cloud lookup errors
+    }
+
+    const users = getLocalUsers();
+    const found = users.find((u) => u.memberId.toUpperCase() === trimmed);
+    if (!found) {
+      return {
+        success: false,
+        message: 'यह स्पॉन्सर आईडी मान्य नहीं है। कृपया सही स्पॉन्सर आईडी दर्ज करें या हेड ऑफिस आईडी का उपयोग करें।',
+      };
+    }
+    return {
+      success: true,
+      sponsor: {
+        memberId: found.memberId,
+        name: found.name,
+        status: found.verificationStatus,
+        planName: found.planName,
+        phone: found.privacySettings?.hidePhone ? '********' : found.phone,
+      },
+    };
   },
 
-  // 3. Register User
-  async register(payload: any): Promise<{ success: boolean; user?: User; message?: string }> {
+  // 3. Register User (Express + LocalStorage + Pending Sync Snapshot + Awaited Firestore Cloud sync)
+  async register(
+    payload: any
+  ): Promise<{ success: boolean; sessionId?: string; user?: User; cloudSaved?: boolean; fromLocalFallback?: boolean; message?: string }> {
+    const tempId = `pending-reg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    // Snapshot incomplete registration BEFORE attempting network call so zero data is lost
+    addIncompleteReg({
+      tempId,
+      createdAt: new Date().toISOString(),
+      reason: 'सर्वर सिंक प्रतीक्षारत...',
+      status: 'incomplete',
+      payload,
+    });
+
     try {
-      return await safeFetch('/api/auth/register', {
+      const data = await safeFetch('/api/auth/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
+      if (data?.success && data.sessionId) {
+        localStorage.setItem('emo_active_session_id', data.sessionId);
+      }
+      if (data?.success && data.user) {
+        removeIncompleteReg(tempId);
+        upsertLocalUser(data.user, {
+          password: payload.password,
+          securityAnswer: payload.securityAnswer,
+          paymentScreenshot: payload.paymentScreenshot,
+        });
+        let cloudSaved = false;
+        try {
+          cloudSaved = await Promise.race([
+            saveMemberToCloud(data.user, {
+              password: payload.password,
+              securityQuestion: payload.securityQuestion,
+              securityAnswer: payload.securityAnswer,
+              paymentScreenshot: payload.paymentScreenshot,
+            }),
+            new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 8000)),
+          ]);
+        } catch {
+          cloudSaved = false;
+        }
+        // Auto-upsert to live Google Sheet if admin token happens to be active in memory
+        const sheetToken = getSheetsAccessToken();
+        const localSettings = getLocalSettings();
+        if (sheetToken && localSettings.googleSheetId) {
+          upsertSingleMemberInGoogleSheet(sheetToken, localSettings.googleSheetId, data.user).catch(() => {});
+        }
+        await this.recordAuditLog({
+          eventType: 'registration',
+          status: 'success',
+          memberId: data.user.memberId,
+          memberName: data.user.name,
+          email: data.user.email,
+          phone: data.user.phone,
+          reason: `रजिस्ट्रेशन सर्वर व अलग-अलग क्लाउड वॉल्ट में सुरक्षित (Cloud=${cloudSaved ? 'Yes' : 'Cached'})`,
+          deviceInfo: payload.deviceInfo,
+          source: 'server',
+        });
+        return { ...data, cloudSaved };
+      }
+
+      // Server rejected registration (validation error / duplicate)
+      addIncompleteReg({
+        tempId,
+        createdAt: new Date().toISOString(),
+        reason: data?.message || 'सर्वर द्वारा रजिस्ट्रेशन अस्वीकार',
+        status: 'incomplete',
+        payload,
+      });
+      await this.recordAuditLog({
+        eventType: 'registration',
+        status: 'failed',
+        memberName: payload.name,
+        email: payload.email,
+        phone: payload.phone,
+        reason: data?.message || 'रजिस्ट्रेशन असफल',
+        deviceInfo: payload.deviceInfo,
+        source: 'server',
+      });
+      return data;
     } catch {
-      // Static fallback
       const users = getLocalUsers();
       const normEmail = payload.email.trim().toLowerCase();
       const normPhone = payload.phone.trim();
 
       if (users.some((u) => u.email.toLowerCase() === normEmail)) {
+        removeIncompleteReg(tempId);
         return { success: false, message: 'यह ईमेल पहले से रजिस्टर्ड है। कृपया दूसरा ईमेल उपयोग करें।' };
       }
       if (users.some((u) => u.phone === normPhone)) {
+        removeIncompleteReg(tempId);
         return { success: false, message: 'यह मोबाइल नंबर पहले से रजिस्टर्ड है।' };
       }
 
       const settings = getLocalSettings();
       const plan = settings.services.find((s) => s.id === payload.planId) || settings.services[0];
       const memberId = generateMemberIdLocal(users, payload.name, plan.price);
+      const sessionId = `sess-${Date.now()}`;
 
       const newUser: User = {
         memberId,
+        username: memberId.toLowerCase(),
         name: payload.name.trim(),
         email: normEmail,
         phone: normPhone,
@@ -341,20 +599,23 @@ export const api = {
         planName: plan.title,
         planAmount: plan.price,
         sponsorId: payload.sponsorId ? payload.sponsorId.trim().toUpperCase() : 'EMO10ADMIN01',
-        sponsorName: 'EMO Sponsor',
+        sponsorName: 'EmoneyO Sponsor',
         profilePic: payload.profilePic || '',
         personalQrLink: payload.personalQrLink || '',
-        avatarFrame: payload.avatarFrame || 'fire',
+        avatarFrame: payload.avatarFrame || 'rainbow_vortex',
         privacySettings: { hidePhone: false, hidePayment: false, hideEmail: false, hideSponsor: false },
-        activeDevices: [payload.deviceInfo || {
-          deviceId: `dev-${Date.now()}`,
-          deviceName: 'Mobile Web Device',
-          deviceType: 'mobile',
-          browser: 'Chrome Mobile',
-          os: 'Mobile OS',
-          lastActive: new Date().toISOString(),
-          isCurrent: true,
-        }],
+        activeSessionId: sessionId,
+        activeDevices: [
+          payload.deviceInfo || {
+            deviceId: `dev-${Date.now()}`,
+            deviceName: 'Mobile Web Device',
+            deviceType: 'mobile',
+            browser: 'Chrome Mobile',
+            os: 'Mobile OS',
+            lastActive: new Date().toISOString(),
+            isCurrent: true,
+          },
+        ],
         paymentScreenshot: payload.paymentScreenshot,
         verificationStatus: 'pending',
         canShareReferral: false,
@@ -372,14 +633,23 @@ export const api = {
         },
       };
 
-      // Also store password & securityAnswer internally in localStorage record
       (newUser as any).password = payload.password;
       (newUser as any).securityAnswer = (payload.securityAnswer || '').trim().toLowerCase();
 
       users.push(newUser);
-      saveLocalUsers(users);
+      saveLocalUsers(users, newUser.memberId);
+      localStorage.setItem('emo_active_session_id', sessionId);
 
-      // Add welcome chat
+      // Keep tracked in INCOMPLETE_REGS as 'local_only' so restore() prompts user to retry server sync!
+      addIncompleteReg({
+        tempId,
+        createdAt: new Date().toISOString(),
+        reason: 'सर्वर नेटवर्क अनुपलब्ध होने के कारण केवल लोकल डिवाइस में सेव (Server Sync Pending)',
+        status: 'local_only',
+        payload,
+        user: newUser,
+      });
+
       const msgs = getLocalMessages();
       msgs.push({
         id: `msg-${Date.now()}`,
@@ -391,37 +661,236 @@ export const api = {
       });
       saveLocalMessages(msgs);
 
-      return { success: true, message: 'रजिस्ट्रेशन सफलतापूर्वक पूरा हुआ!', user: newUser };
+      let cloudSaved = false;
+      try {
+        cloudSaved = await saveMemberToCloud(newUser, {
+          password: payload.password,
+          securityQuestion: payload.securityQuestion,
+          securityAnswer: payload.securityAnswer,
+          paymentScreenshot: payload.paymentScreenshot,
+        });
+      } catch {
+        cloudSaved = false;
+      }
+
+      await this.recordAuditLog({
+        eventType: 'registration',
+        status: 'incomplete',
+        memberId: newUser.memberId,
+        memberName: newUser.name,
+        email: newUser.email,
+        phone: newUser.phone,
+        reason: 'सर्वर सिंक विफल — लोकल कैश में सुरक्षित (Retry Sync आवश्यक)',
+        deviceInfo: payload.deviceInfo,
+        source: 'local_fallback',
+      });
+
+      return {
+        success: true,
+        message: 'रजिस्ट्रेशन लोकल स्टोरेज में सुरक्षित है — सर्वर सिंक रीट्राई के लिए तैयार।',
+        sessionId,
+        user: newUser,
+        cloudSaved,
+        fromLocalFallback: true,
+      };
     }
   },
 
-  // 4. Login User
-  async login(payload: { identifier: string; password: string; deviceInfo?: any }): Promise<{ success: boolean; user?: User; message?: string }> {
+  // 3B. Sponsor-Assisted New Member Join (Sponsor stays logged in; member must update password on first login)
+  async sponsorJoinMember(payload: {
+    sponsorMemberId: string;
+    name: string;
+    email: string;
+    phone: string;
+    password: string;
+    paymentAddress: string;
+    accountHolderType?: 'self' | 'parent';
+    planId: string;
+    paymentScreenshot?: string;
+    securityQuestion?: string;
+    securityAnswer?: string;
+    avatarFrame?: string;
+  }): Promise<{ success: boolean; member?: any; message?: string }> {
+    const res = await safeFetch('/api/sponsor/join-member', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (res?.success && res.member) {
+      const fullMemberObj = {
+        ...res.member,
+        email: payload.email.trim().toLowerCase(),
+        phone: payload.phone.trim(),
+        planId: payload.planId,
+        paymentAddress: payload.paymentAddress.trim(),
+        accountHolderType: payload.accountHolderType || 'self',
+        avatarFrame: (payload.avatarFrame as any) || 'rainbow_vortex',
+        verificationStatus: 'pending' as const,
+        canShareReferral: false,
+        registeredBySponsor: true,
+        registrationDate: new Date().toISOString(),
+      };
+      upsertLocalUser(fullMemberObj, {
+        password: payload.password,
+        securityAnswer: payload.securityAnswer,
+        paymentScreenshot: payload.paymentScreenshot,
+      });
+      await saveMemberToCloud(fullMemberObj, {
+        password: payload.password,
+        securityQuestion: payload.securityQuestion,
+        securityAnswer: payload.securityAnswer,
+        paymentScreenshot: payload.paymentScreenshot,
+      }).catch(() => {});
+      await this.recordAuditLog({
+        eventType: 'sponsor_join',
+        status: 'success',
+        memberId: fullMemberObj.memberId,
+        memberName: fullMemberObj.name,
+        email: fullMemberObj.email,
+        phone: fullMemberObj.phone,
+        reason: `स्पॉन्सर ${payload.sponsorMemberId} द्वारा जोड़ा गया`,
+        source: 'server',
+      });
+    }
+    return res;
+  },
+
+  // 4. Login User (Self-healing across Express -> localStorage -> Firebase Firestore + Audit Logs + Rejected Info)
+  async login(payload: {
+    identifier: string;
+    password: string;
+    deviceInfo?: any;
+  }): Promise<{ success: boolean; sessionId?: string; user?: User; message?: string }> {
+    const cleanIdent = payload.identifier.trim().toLowerCase().replace(/^@/, '');
+    const cleanPwd = payload.password.trim();
+
     try {
-      return await safeFetch('/api/auth/login', {
+      const data = await safeFetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
+      if (data?.success && data.user) {
+        if (data.sessionId) {
+          localStorage.setItem('emo_active_session_id', data.sessionId);
+        }
+        upsertLocalUser(data.user, { password: cleanPwd });
+        if (auth.currentUser?.emailVerified) {
+          saveMemberToCloud(data.user, { password: cleanPwd }).catch(() => {});
+        }
+        await this.recordAuditLog({
+          eventType: 'login',
+          status: data.user.verificationStatus === 'rejected' ? 'rejected' : 'success',
+          memberId: data.user.memberId,
+          memberName: data.user.name,
+          identifier: payload.identifier,
+          email: data.user.email,
+          phone: data.user.phone,
+          reason:
+            data.user.verificationStatus === 'rejected'
+              ? `अस्वीकृत सदस्य लॉगिन — कारण: ${data.user.rejectionReason || 'पेमेंट सत्यापन अस्वीकृत'}`
+              : 'लॉगिन सफल',
+          deviceInfo: payload.deviceInfo,
+          source: 'server',
+        });
+        return data;
+      }
+
+      // If Express doesn't know this user (e.g. fresh/different Cloud Run container), try localStorage + Firestore recovery!
+      const localUsers = getLocalUsers();
+      let cachedMatch = localUsers.find(
+        (u) =>
+          u.memberId.toLowerCase() === cleanIdent ||
+          (u.username && u.username.toLowerCase() === cleanIdent) ||
+          u.email.toLowerCase() === cleanIdent ||
+          u.phone === payload.identifier.trim()
+      );
+
+      if (!cachedMatch && auth.currentUser?.emailVerified) {
+        try {
+          const cloudMembers = await fetchOwnedCloudMembers();
+          cachedMatch = cloudMembers.find(
+            (u) =>
+              u.memberId.toLowerCase() === cleanIdent ||
+              (u.username && u.username.toLowerCase() === cleanIdent) ||
+              u.email.toLowerCase() === cleanIdent ||
+              u.phone === payload.identifier.trim()
+          );
+        } catch {
+          // ignore
+        }
+      }
+
+      if (cachedMatch && (!(cachedMatch as any).password || (cachedMatch as any).password === cleanPwd)) {
+        try {
+          const restored = await this.cloudRestoreLogin(cachedMatch, payload.deviceInfo);
+          if (restored?.success && restored.user) {
+            upsertLocalUser(restored.user, { password: cleanPwd });
+            return restored;
+          }
+        } catch {
+          // fall through to local session issuance
+        }
+        const sessionId = `sess-${Date.now()}`;
+        localStorage.setItem('emo_active_session_id', sessionId);
+        await this.recordAuditLog({
+          eventType: 'login',
+          status: cachedMatch.verificationStatus === 'rejected' ? 'rejected' : 'success',
+          memberId: cachedMatch.memberId,
+          memberName: cachedMatch.name,
+          identifier: payload.identifier,
+          reason: 'लोकल/क्लाउड कैश से रिकवर लॉगिन',
+          deviceInfo: payload.deviceInfo,
+          source: 'local_fallback',
+        });
+        return { success: true, message: 'लॉगिन सफल रहा!', sessionId, user: cachedMatch };
+      }
+
+      await this.recordAuditLog({
+        eventType: 'login',
+        status: 'failed',
+        identifier: payload.identifier,
+        reason: data?.message || 'यूजर आईडी या पासवर्ड अमान्य',
+        deviceInfo: payload.deviceInfo,
+        source: 'server',
+      });
+      return data;
     } catch {
       const users = getLocalUsers();
-      const cleanIdent = payload.identifier.trim().toLowerCase();
       const user = users.find(
         (u) =>
           u.memberId.toLowerCase() === cleanIdent ||
+          (u.username && u.username.toLowerCase() === cleanIdent) ||
           u.email.toLowerCase() === cleanIdent ||
           u.phone === payload.identifier.trim()
       );
 
       if (!user) {
+        await this.recordAuditLog({
+          eventType: 'login',
+          status: 'failed',
+          identifier: payload.identifier,
+          reason: 'यूजर लोकल व सर्वर दोनों में नहीं मिला',
+          deviceInfo: payload.deviceInfo,
+          source: 'local_fallback',
+        });
         return { success: false, message: 'यूजर आईडी या पासवर्ड गलत है।' };
       }
-
-      if ((user as any).password && (user as any).password !== payload.password.trim()) {
+      if ((user as any).password && (user as any).password !== cleanPwd) {
+        await this.recordAuditLog({
+          eventType: 'login',
+          status: 'failed',
+          memberId: user.memberId,
+          memberName: user.name,
+          identifier: payload.identifier,
+          reason: 'गलत पासवर्ड (लोकल जांच)',
+          deviceInfo: payload.deviceInfo,
+          source: 'local_fallback',
+        });
         return { success: false, message: 'पासवर्ड अमान्य है। कृपया पुनः प्रयास करें।' };
       }
 
-      // Record device
+      const sessionId = `sess-${Date.now()}`;
       if (payload.deviceInfo) {
         if (!user.activeDevices) user.activeDevices = [];
         const idx = user.activeDevices.findIndex((d) => d.deviceId === payload.deviceInfo.deviceId);
@@ -430,14 +899,96 @@ export const api = {
         } else {
           user.activeDevices.unshift({ ...payload.deviceInfo, lastActive: new Date().toISOString() });
         }
-        saveLocalUsers(users);
+        user.activeSessionId = sessionId;
+        saveLocalUsers(users, user.memberId);
       }
-
-      return { success: true, message: 'लॉगिन सफल रहा!', user };
+      localStorage.setItem('emo_active_session_id', sessionId);
+      await this.recordAuditLog({
+        eventType: 'login',
+        status: user.verificationStatus === 'rejected' ? 'rejected' : 'success',
+        memberId: user.memberId,
+        memberName: user.name,
+        identifier: payload.identifier,
+        reason:
+          user.verificationStatus === 'rejected'
+            ? `अस्वीकृत सदस्य लॉगिन — कारण: ${user.rejectionReason || 'पेमेंट सत्यापन अस्वीकृत'}`
+            : 'ऑफ़लाइन / लोकल लॉगिन सफल',
+        deviceInfo: payload.deviceInfo,
+        source: 'local_fallback',
+      });
+      return { success: true, message: 'लॉगिन सफल रहा!', sessionId, user };
     }
   },
 
-  // 5. Recover Account
+  // 4B. Validate active single-device session
+  async validateSession(
+    memberId: string,
+    sessionId: string
+  ): Promise<{ valid: boolean; reason?: string; message?: string; user?: User }> {
+    try {
+      return await safeFetch('/api/auth/session/validate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ memberId, sessionId }),
+      });
+    } catch {
+      return { valid: true };
+    }
+  },
+
+  // 4C. Mandatory Password Update on First Login (Sponsor-joined accounts)
+  async forceUpdatePassword(payload: {
+    memberId: string;
+    newPassword: string;
+    securityAnswer?: string;
+  }): Promise<{ success: boolean; sessionId?: string; user?: User; message?: string }> {
+    const data = await safeFetch('/api/auth/force-update-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (data?.success && data.sessionId) {
+      localStorage.setItem('emo_active_session_id', data.sessionId);
+    }
+    if (data?.success && data.user) {
+      upsertLocalUser(data.user, {
+        password: payload.newPassword,
+        securityAnswer: payload.securityAnswer,
+      });
+      saveMemberToCloud(data.user, {
+        password: payload.newPassword,
+        securityAnswer: payload.securityAnswer,
+      }).catch(() => {});
+    }
+    return data;
+  },
+
+  // 4D. Restore single cloud-verified or cached user into container & issue/preserve session
+  async cloudRestoreLogin(
+    user: User,
+    deviceInfo?: any,
+    preserveSessionId = false
+  ): Promise<{ success: boolean; sessionId?: string; user?: User; message?: string }> {
+    const data = await safeFetch('/api/auth/cloud-restore', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ user, deviceInfo, preserveSessionId }),
+    });
+    if (data?.success && data.sessionId && !preserveSessionId) {
+      localStorage.setItem('emo_active_session_id', data.sessionId);
+    }
+    if (data?.success && data.user) {
+      upsertLocalUser(data.user);
+    }
+    return data;
+  },
+
+  // 4E. Non-destructive local cache read helper
+  getCachedLocalUsers(): User[] {
+    return getLocalUsers();
+  },
+
+  // 5. Recover Account (Legacy)
   async recover(payload: { identifier: string; securityAnswer: string }): Promise<{ success: boolean; recoveredInfo?: any; message?: string }> {
     try {
       return await safeFetch('/api/auth/recover', {
@@ -455,16 +1006,11 @@ export const api = {
           u.email.toLowerCase() === cleanIdent ||
           u.phone === payload.identifier.trim()
       );
-
-      if (!user) {
-        return { success: false, message: 'इस जानकारी से कोई अकाउंट नहीं मिला।' };
-      }
-
+      if (!user) return { success: false, message: 'इस जानकारी से कोई अकाउंट नहीं मिला।' };
       const storedAns = (user as any).securityAnswer || 'delhi';
       if (storedAns.toLowerCase() !== cleanAns) {
         return { success: false, message: 'सुरक्षा उत्तर मेल नहीं खाया। कृपया सही उत्तर दर्ज करें।' };
       }
-
       return {
         success: true,
         message: 'अकाउंट सत्यापन सफल!',
@@ -473,31 +1019,204 @@ export const api = {
           name: user.name,
           email: user.email,
           password: (user as any).password || 'Password@123',
+          registrationDate: user.registrationDate,
         },
       };
     }
   },
 
-  // 6. Get Profile
-  async getProfile(memberId: string): Promise<{ success: boolean; user?: User; message?: string }> {
+  // 5.1 Recover Member ID
+  async recoverId(payload: { phone: string; email: string; securityAnswer: string }): Promise<{
+    success: boolean;
+    memberId?: string;
+    username?: string;
+    name?: string;
+    email?: string;
+    phone?: string;
+    joiningDate?: string;
+    message?: string;
+  }> {
     try {
-      return await safeFetch(`/api/user/profile/${memberId}`);
+      return await safeFetch('/api/auth/recover-id', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
     } catch {
       const users = getLocalUsers();
-      const user = users.find((u) => u.memberId.toUpperCase() === memberId.trim().toUpperCase());
-      if (!user) return { success: false, message: 'यूजर नहीं मिला।' };
-      return { success: true, user };
+      const normPhone = payload.phone.trim();
+      const normEmail = payload.email.trim().toLowerCase();
+      const normAns = payload.securityAnswer.trim().toLowerCase();
+      const user = users.find(
+        (u) => u.phone.trim() === normPhone && u.email.trim().toLowerCase() === normEmail
+      );
+      if (!user) {
+        return { success: false, message: 'इस मोबाइल नंबर और ईमेल से कोई पंजीकृत सदस्य नहीं मिला।' };
+      }
+      const storedAns = ((user as any).securityAnswer || 'delhi').trim().toLowerCase();
+      if (storedAns !== normAns) {
+        return { success: false, message: 'सुरक्षा उत्तर मेल नहीं खाया। कृपया सही उत्तर दर्ज करें।' };
+      }
+      return {
+        success: true,
+        message: 'मेंबर आईडी सफलतापूर्वक मिल गई!',
+        memberId: user.memberId,
+        username: user.username,
+        name: user.name,
+        email: user.email,
+        phone: user.phone,
+        joiningDate: user.registrationDate,
+      };
     }
   },
 
-  // 7. Update Profile (Privacy, Name, DP, etc.)
+  // 5.2 Reset Password
+  async resetPassword(payload: {
+    mode: 'security_question' | 'joining_date';
+    identifier?: string;
+    securityAnswer?: string;
+    phone?: string;
+    email?: string;
+    joiningDate?: string;
+    newPassword: string;
+  }): Promise<{ success: boolean; memberId?: string; message?: string }> {
+    try {
+      return await safeFetch('/api/auth/reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      const users = getLocalUsers();
+      if (payload.mode === 'joining_date') {
+        const normPhone = (payload.phone || '').trim();
+        const normEmail = (payload.email || '').trim().toLowerCase();
+        const user = users.find(
+          (u) => u.phone.trim() === normPhone && u.email.trim().toLowerCase() === normEmail
+        );
+        if (!user) {
+          return { success: false, message: 'इस मोबाइल नंबर और ईमेल से कोई अकाउंट नहीं मिला।' };
+        }
+        const userDateStr = (user.registrationDate || '').slice(0, 10);
+        const inputDateStr = (payload.joiningDate || '').trim().replace(/\//g, '-');
+        let matched = userDateStr === inputDateStr;
+        if (!matched) {
+          const parts = inputDateStr.split('-');
+          if (parts.length === 3) {
+            matched = `${parts[2]}-${parts[1].padStart(2, '0')}-${parts[0].padStart(2, '0')}` === userDateStr;
+          }
+        }
+        if (!matched) {
+          return { success: false, message: 'जॉइनिंग तारीख मेल नहीं खाई। कृपया सही रजिस्ट्रेशन तारीख दर्ज करें।' };
+        }
+        (user as any).password = payload.newPassword.trim();
+        saveLocalUsers(users);
+        return {
+          success: true,
+          message: 'पहचान सत्यापित! नया पासवर्ड सफलतापूर्वक सेट हो गया है।',
+          memberId: user.memberId,
+        };
+      } else {
+        const cleanIdent = (payload.identifier || '').trim().toLowerCase();
+        const cleanAns = (payload.securityAnswer || '').trim().toLowerCase();
+        const user = users.find(
+          (u) =>
+            u.memberId.toLowerCase() === cleanIdent ||
+            u.email.toLowerCase() === cleanIdent ||
+            u.phone.trim() === (payload.identifier || '').trim()
+        );
+        if (!user) {
+          return { success: false, message: 'इस यूजर आईडी / ईमेल / मोबाइल से कोई अकाउंट नहीं मिला।' };
+        }
+        const storedAns = ((user as any).securityAnswer || 'delhi').trim().toLowerCase();
+        if (storedAns !== cleanAns) {
+          return { success: false, message: 'सुरक्षा उत्तर मेल नहीं खाया। कृपया सही उत्तर दर्ज करें।' };
+        }
+        (user as any).password = payload.newPassword.trim();
+        saveLocalUsers(users);
+        return {
+          success: true,
+          message: 'सुरक्षा सत्यापन सफल! आपका नया पासवर्ड सेट हो गया है।',
+          memberId: user.memberId,
+        };
+      }
+    }
+  },
+
+  // 6. Get Profile (Self-healing across Express -> localStorage -> Firestore)
+  async getProfile(memberId: string): Promise<{ success: boolean; user?: User; message?: string }> {
+    const cleanId = memberId.trim().toUpperCase();
+    try {
+      const res = await safeFetch(`/api/user/profile/${encodeURIComponent(cleanId)}`);
+      if (res?.success && res.user) {
+        upsertLocalUser(res.user);
+        return res;
+      }
+    } catch {
+      // fallback below
+    }
+
+    // Check localStorage cache first
+    const users = getLocalUsers();
+    let localMatch = users.find((u) => u.memberId.toUpperCase() === cleanId);
+
+    // Check Firestore if Firebase user is signed in
+    if (!localMatch && auth.currentUser?.emailVerified) {
+      try {
+        const cloudMembers = await fetchOwnedCloudMembers();
+        localMatch = cloudMembers.find((u) => u.memberId.toUpperCase() === cleanId);
+      } catch {
+        // ignore
+      }
+    }
+
+    if (localMatch) {
+      // Silently re-hydrate current server container without changing active session ID
+      try {
+        const restored = await this.cloudRestoreLogin(localMatch, undefined, true);
+        if (restored?.success && restored.user) {
+          upsertLocalUser(restored.user);
+          return { success: true, user: restored.user };
+        }
+      } catch {
+        // keep resilient if offline
+      }
+      return { success: true, user: localMatch };
+    }
+
+    return { success: false, message: 'यूजर नहीं मिला।' };
+  },
+
+  // 6B. Set or Update Unique @username
+  async updateUsername(
+    memberId: string,
+    username: string
+  ): Promise<{ success: boolean; user?: User; message?: string }> {
+    const res = await safeFetch('/api/user/username', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ memberId, username }),
+    });
+    if (res?.success && res.user) {
+      upsertLocalUser(res.user);
+      saveMemberToCloud(res.user).catch(() => {});
+    }
+    return res;
+  },
+
+  // 7. Update Profile
   async updateProfile(memberId: string, updates: any): Promise<{ success: boolean; user?: User; message?: string }> {
     try {
-      return await safeFetch(`/api/user/profile/${memberId}`, {
+      const res = await safeFetch(`/api/user/profile/${encodeURIComponent(memberId)}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updates),
       });
+      if (res?.success && res.user) {
+        upsertLocalUser(res.user, updates.password ? { password: updates.password } : undefined);
+        saveMemberToCloud(res.user, updates.password ? { password: updates.password } : undefined).catch(() => {});
+      }
+      return res;
     } catch {
       const users = getLocalUsers();
       const idx = users.findIndex((u) => u.memberId.toUpperCase() === memberId.trim().toUpperCase());
@@ -505,6 +1224,8 @@ export const api = {
 
       const user = users[idx];
       if (updates.name) user.name = updates.name.trim();
+      if (updates.username) user.username = updates.username.trim().toLowerCase();
+      if (updates.bio !== undefined) user.bio = updates.bio;
       if (updates.email) user.email = updates.email.trim();
       if (updates.phone) user.phone = updates.phone.trim();
       if (updates.paymentAddress) user.paymentAddress = updates.paymentAddress.trim();
@@ -516,7 +1237,7 @@ export const api = {
       }
 
       users[idx] = user;
-      saveLocalUsers(users);
+      saveLocalUsers(users, user.memberId);
       return { success: true, message: 'प्रोफ़ाइल सफलतापूर्वक अपडेट हो गई!', user };
     }
   },
@@ -524,15 +1245,15 @@ export const api = {
   // 8. Get Referrals
   async getReferrals(memberId: string): Promise<any> {
     try {
-      return await safeFetch(`/api/user/referrals/${memberId}`);
+      return await safeFetch(`/api/user/referrals/${encodeURIComponent(memberId)}`);
     } catch {
       const users = getLocalUsers();
       const cleanId = memberId.trim().toUpperCase();
-
       const direct = users
         .filter((u) => u.sponsorId.toUpperCase() === cleanId)
         .map((u) => ({
           memberId: u.memberId,
+          username: u.username,
           name: u.name,
           planName: u.planName,
           planAmount: u.planAmount,
@@ -540,12 +1261,12 @@ export const api = {
           status: u.verificationStatus,
           level: 1,
         }));
-
       const directIds = direct.map((d) => d.memberId.toUpperCase());
       const level2 = users
         .filter((u) => directIds.includes(u.sponsorId.toUpperCase()))
         .map((u) => ({
           memberId: u.memberId,
+          username: u.username,
           name: u.name,
           planName: u.planName,
           planAmount: u.planAmount,
@@ -553,12 +1274,12 @@ export const api = {
           status: u.verificationStatus,
           level: 2,
         }));
-
       const level2Ids = level2.map((d) => d.memberId.toUpperCase());
       const level3 = users
         .filter((u) => level2Ids.includes(u.sponsorId.toUpperCase()))
         .map((u) => ({
           memberId: u.memberId,
+          username: u.username,
           name: u.name,
           planName: u.planName,
           planAmount: u.planAmount,
@@ -599,21 +1320,25 @@ export const api = {
     deviceId?: string,
     revokeAllOthers = false
   ): Promise<any> {
-    const payload = typeof param === 'string'
-      ? { memberId: param, deviceId, revokeAllOthers }
-      : { memberId: param.memberId, deviceId: param.deviceId, revokeAllOthers: param.revokeAllOthers || false };
+    const payload =
+      typeof param === 'string'
+        ? { memberId: param, deviceId, revokeAllOthers }
+        : { memberId: param.memberId, deviceId: param.deviceId, revokeAllOthers: param.revokeAllOthers || false };
 
     try {
-      return await safeFetch('/api/user/devices/revoke', {
+      const res = await safeFetch('/api/user/devices/revoke', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
+      if (res?.success && res.sessionId) {
+        localStorage.setItem('emo_active_session_id', res.sessionId);
+      }
+      return res;
     } catch {
       const users = getLocalUsers();
       const user = users.find((u) => u.memberId.toUpperCase() === payload.memberId.trim().toUpperCase());
       if (!user) return { success: false, message: 'यूजर नहीं मिला।' };
-
       if (payload.revokeAllOthers && payload.deviceId) {
         user.activeDevices = (user.activeDevices || []).filter((d) => d.deviceId === payload.deviceId);
       } else if (payload.deviceId) {
@@ -624,7 +1349,244 @@ export const api = {
     }
   },
 
-  // 10. Admin Login
+  // ==================== IOIS CHAT & HELP: SOCIAL PROFILE, SEARCH, FRIENDS, POSTS ====================
+  async searchSocialUsers(q: string, currentMemberId: string): Promise<{ success: boolean; users: any[] }> {
+    return await safeFetch(
+      `/api/social/search?q=${encodeURIComponent(q)}&currentMemberId=${encodeURIComponent(currentMemberId)}`
+    );
+  },
+
+  async getSocialProfile(
+    identifier: string,
+    viewerId: string
+  ): Promise<{ success: boolean; profile?: any; friendStatus?: string; posts?: SocialPost[]; message?: string }> {
+    return await safeFetch(
+      `/api/social/profile/${encodeURIComponent(identifier)}?viewerId=${encodeURIComponent(viewerId)}`
+    );
+  },
+
+  async sendFriendRequest(fromMemberId: string, toMemberId: string): Promise<{ success: boolean; message?: string }> {
+    return await safeFetch('/api/social/friend-request', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fromMemberId, toMemberId }),
+    });
+  },
+
+  async respondFriendRequest(
+    memberId: string,
+    requesterId: string,
+    action: 'accept' | 'reject' | 'cancel'
+  ): Promise<{ success: boolean; message?: string }> {
+    return await safeFetch('/api/social/friend-respond', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ memberId, requesterId, action }),
+    });
+  },
+
+  async removeFriend(memberId: string, friendId: string): Promise<{ success: boolean; message?: string }> {
+    return await safeFetch('/api/social/friend-remove', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ memberId, friendId }),
+    });
+  },
+
+  async getFriends(memberId: string): Promise<{
+    success: boolean;
+    friends: any[];
+    incomingRequests: any[];
+    outgoingRequests: any[];
+  }> {
+    return await safeFetch(`/api/social/friends/${encodeURIComponent(memberId)}`);
+  },
+
+  async getSocialPosts(authorId?: string): Promise<{ success: boolean; posts: SocialPost[] }> {
+    const qs = authorId ? `?authorId=${encodeURIComponent(authorId)}` : '';
+    return await safeFetch(`/api/social/posts${qs}`);
+  },
+
+  async createSocialPost(payload: {
+    authorId: string;
+    text: string;
+    imageUrl?: string;
+    videoUrl?: string;
+    linkUrl?: string;
+  }): Promise<{ success: boolean; post?: SocialPost; message?: string }> {
+    return await safeFetch('/api/social/posts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async togglePostLike(postId: string, memberId: string): Promise<{ success: boolean; likes: string[] }> {
+    return await safeFetch(`/api/social/posts/${encodeURIComponent(postId)}/like`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ memberId }),
+    });
+  },
+
+  // ==================== IOIS CHAT & HELP: 1-ON-1 DMs & GROUP CHATS ====================
+  async getDirectMessages(memberA: string, memberB: string): Promise<{ success: boolean; messages: DirectMessage[] }> {
+    return await safeFetch(`/api/iois/dm/${encodeURIComponent(memberA)}/${encodeURIComponent(memberB)}`);
+  },
+
+  async sendDirectMessage(payload: {
+    fromMemberId: string;
+    toMemberId: string;
+    text: string;
+    imageUrl?: string;
+    videoUrl?: string;
+    linkUrl?: string;
+  }): Promise<{ success: boolean; message?: DirectMessage }> {
+    return await safeFetch('/api/iois/dm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async markDmRead(readerId: string, senderId: string): Promise<{ success: boolean }> {
+    return await safeFetch('/api/iois/dm/read', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ readerId, senderId }),
+    });
+  },
+
+  async getGroups(memberId: string): Promise<{ success: boolean; groups: Array<SocialGroup & { lastMessage?: string; lastTimestamp?: string; unreadCount?: number }> }> {
+    return await safeFetch(`/api/iois/groups/${encodeURIComponent(memberId)}`);
+  },
+
+  async createGroup(payload: {
+    name: string;
+    description?: string;
+    avatarEmoji?: string;
+    createdBy: string;
+    members: string[];
+  }): Promise<{ success: boolean; group?: SocialGroup; message?: string }> {
+    return await safeFetch('/api/iois/groups', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async updateGroupMember(
+    groupId: string,
+    memberId: string,
+    action: 'add' | 'remove'
+  ): Promise<{ success: boolean; group?: SocialGroup }> {
+    return await safeFetch(`/api/iois/groups/${encodeURIComponent(groupId)}/members`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ memberId, action }),
+    });
+  },
+
+  async getGroupMessages(groupId: string): Promise<{ success: boolean; messages: GroupMessage[] }> {
+    return await safeFetch(`/api/iois/groups/${encodeURIComponent(groupId)}/messages`);
+  },
+
+  async sendGroupMessage(
+    groupId: string,
+    payload: {
+      senderId: string;
+      text: string;
+      imageUrl?: string;
+      videoUrl?: string;
+      linkUrl?: string;
+    }
+  ): Promise<{ success: boolean; message?: GroupMessage }> {
+    return await safeFetch(`/api/iois/groups/${encodeURIComponent(groupId)}/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async markGroupRead(groupId: string, memberId: string): Promise<{ success: boolean }> {
+    return await safeFetch(`/api/iois/groups/${encodeURIComponent(groupId)}/read`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ memberId }),
+    });
+  },
+
+  async getSocialNotifications(memberId: string): Promise<{
+    success: boolean;
+    totalUnreadDms: number;
+    totalUnreadGroups: number;
+    pendingFriendRequests: number;
+    dmSenders: Array<{
+      senderId: string;
+      senderName: string;
+      senderUsername?: string;
+      senderPic?: string;
+      senderFrame?: any;
+      count: number;
+      lastMessage: string;
+      lastTimestamp: string;
+    }>;
+    groupUnreads: Array<{
+      groupId: string;
+      groupName: string;
+      avatarEmoji: string;
+      count: number;
+      lastMessage: string;
+      lastTimestamp: string;
+    }>;
+    friendRequests: Array<{
+      memberId: string;
+      username?: string;
+      name: string;
+      profilePic?: string;
+      avatarFrame?: any;
+    }>;
+  }> {
+    return await safeFetch(`/api/iois/notifications/${encodeURIComponent(memberId)}`);
+  },
+
+  // ==================== CONTACT US ====================
+  async submitContact(payload: {
+    name: string;
+    email?: string;
+    phone?: string;
+    subject?: string;
+    message: string;
+  }): Promise<{ success: boolean; inquiry?: ContactInquiry; message?: string }> {
+    try {
+      const res = await safeFetch('/api/contact', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (res?.success && res.inquiry) {
+        saveContactInquiryToCloud(res.inquiry).catch(() => {});
+      }
+      return res;
+    } catch {
+      const existing: ContactInquiry[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.CONTACTS) || '[]');
+      const item: ContactInquiry = {
+        id: `cnt-${Date.now()}`,
+        name: payload.name,
+        email: payload.email || '',
+        phone: payload.phone || '',
+        subject: payload.subject || 'सामान्य सहायता',
+        message: payload.message,
+        createdAt: new Date().toISOString(),
+        status: 'new',
+      };
+      existing.unshift(item);
+      localStorage.setItem(STORAGE_KEYS.CONTACTS, JSON.stringify(existing));
+      return { success: true, inquiry: item };
+    }
+  },
+
+  // ==================== ADMIN ROUTES ====================
   async adminLogin(password: string): Promise<{ success: boolean; token?: string; message?: string }> {
     try {
       return await safeFetch('/api/admin/login', {
@@ -641,7 +1603,6 @@ export const api = {
     }
   },
 
-  // 11. Admin Get Users
   async getAdminUsers(): Promise<{ success: boolean; users?: User[] }> {
     try {
       return await safeFetch('/api/admin/users');
@@ -651,19 +1612,38 @@ export const api = {
     }
   },
 
-  // 12. Admin Verify User
   async verifyUser(memberId: string, action: 'approve' | 'reject', reason?: string): Promise<any> {
     try {
-      return await safeFetch(`/api/admin/user/${memberId}/verify`, {
+      const res = await safeFetch(`/api/admin/user/${encodeURIComponent(memberId)}/verify`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action, reason }),
       });
+      if (res?.success && res.user) {
+        upsertLocalUser(res.user);
+        saveMemberToCloud(res.user).catch(() => {});
+        const sheetToken = getSheetsAccessToken();
+        const localSettings = getLocalSettings();
+        if (sheetToken && localSettings.googleSheetId) {
+          upsertSingleMemberInGoogleSheet(sheetToken, localSettings.googleSheetId, res.user).catch(() => {});
+        }
+        await this.recordAuditLog({
+          eventType: 'verification',
+          status: action === 'approve' ? 'success' : 'rejected',
+          memberId: res.user.memberId,
+          memberName: res.user.name,
+          reason:
+            action === 'approve'
+              ? 'एडमिन द्वारा KYC अप्रूव'
+              : `अस्वीकृत: ${res.user.rejectionReason || reason || ''}`,
+          source: 'server',
+        });
+      }
+      return res;
     } catch {
       const users = getLocalUsers();
       const user = users.find((u) => u.memberId.toUpperCase() === memberId.trim().toUpperCase());
       if (!user) return { success: false, message: 'यूजर नहीं मिला।' };
-
       if (action === 'approve') {
         user.verificationStatus = 'approved';
         user.canShareReferral = true;
@@ -674,14 +1654,18 @@ export const api = {
         user.rejectionReason = reason || 'पेमेंट सत्यापन में विसंगति।';
       }
       saveLocalUsers(users);
+      const sheetToken = getSheetsAccessToken();
+      const localSettings = getLocalSettings();
+      if (sheetToken && localSettings.googleSheetId) {
+        upsertSingleMemberInGoogleSheet(sheetToken, localSettings.googleSheetId, user).catch(() => {});
+      }
       return { success: true, user };
     }
   },
 
-  // 13. Admin 360 User Audit
   async getUserAudit(memberId: string): Promise<any> {
     try {
-      return await safeFetch(`/api/admin/user-audit/${memberId}`);
+      return await safeFetch(`/api/admin/user-audit/${encodeURIComponent(memberId)}`);
     } catch {
       const users = getLocalUsers();
       const user = users.find((u) => u.memberId.toUpperCase() === memberId.trim().toUpperCase());
@@ -698,14 +1682,18 @@ export const api = {
     }
   },
 
-  // 14. Admin Update Settings
   async updateSettings(settings: Partial<SystemSettings>): Promise<any> {
     try {
-      return await safeFetch('/api/admin/settings', {
+      const res = await safeFetch('/api/admin/settings', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(settings),
       });
+      if (res?.success && res.settings) {
+        saveLocalSettings(res.settings);
+        saveCloudSettings(res.settings).catch(() => {});
+      }
+      return res;
     } catch {
       const current = getLocalSettings();
       const updated = { ...current, ...settings };
@@ -714,10 +1702,258 @@ export const api = {
     }
   },
 
-  // 15. Chat Messages
+  async cloudMerge(payload: {
+    users?: User[];
+    messages?: ChatMessage[];
+    directMessages?: DirectMessage[];
+    contactInquiries?: ContactInquiry[];
+    auditLogs?: AuditLogEntry[];
+    settings?: Partial<SystemSettings> | null;
+  }): Promise<{ success: boolean; addedUsers?: number; updatedUsers?: number; totalUsers?: number; users?: User[]; message?: string }> {
+    return await safeFetch('/api/admin/cloud-merge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  // ==================== AUDIT LOGS & INCOMPLETE REGISTRATION RECOVERY ====================
+  async recordAuditLog(
+    entry: Omit<AuditLogEntry, 'id' | 'timestamp'> & { id?: string; timestamp?: string }
+  ): Promise<void> {
+    const dev = entry.deviceInfo;
+    const fullEntry: AuditLogEntry = {
+      id: entry.id || `audit-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      timestamp: entry.timestamp || new Date().toISOString(),
+      eventType: entry.eventType,
+      status: entry.status,
+      memberId: entry.memberId,
+      identifier: entry.identifier,
+      memberName: entry.memberName,
+      email: entry.email,
+      phone: entry.phone,
+      reason: entry.reason,
+      deviceInfo: dev,
+      deviceSummary:
+        entry.deviceSummary ||
+        (dev
+          ? `${dev.deviceName || dev.os || 'Device'} • ${dev.browser || 'Web'} • ${dev.deviceId || 'N/A'}`
+          : typeof navigator !== 'undefined'
+          ? `${/Mobile|Android|iPhone/i.test(navigator.userAgent) ? 'Mobile' : 'Desktop'} Web`
+          : 'Web'),
+      source: entry.source || 'server',
+    };
+
+    saveAuditEntryLocally(fullEntry);
+
+    safeFetch('/api/audit-logs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(fullEntry),
+    }).catch(() => {});
+
+    if (auth.currentUser?.emailVerified) {
+      saveAuditLogToCloud(fullEntry).catch(() => {});
+    }
+  },
+
+  async getAuditLogs(): Promise<{ success: boolean; auditLogs: AuditLogEntry[] }> {
+    const map = new Map<string, AuditLogEntry>();
+    const local = getLocalAuditLogs();
+    local.forEach((l) => map.set(l.id, l));
+
+    try {
+      const serverRes = await safeFetch('/api/admin/audit-logs');
+      if (serverRes?.success && Array.isArray(serverRes.auditLogs)) {
+        serverRes.auditLogs.forEach((l: AuditLogEntry) => map.set(l.id, l));
+      }
+    } catch {
+      // ignore if offline
+    }
+
+    if (isCurrentAuthAdmin()) {
+      try {
+        const cloudData = await fetchAllCloudDataForAdmin();
+        cloudData.auditLogs.forEach((l) => map.set(l.id, l));
+      } catch {
+        // ignore
+      }
+    }
+
+    const combined = Array.from(map.values()).sort(
+      (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+    );
+    return { success: true, auditLogs: combined };
+  },
+
+  getIncompleteRegistrations(activeMemberId?: string): IncompleteRegistrationRecord[] {
+    const items = readIncompleteRegs();
+    if (!activeMemberId) return items;
+    const clean = activeMemberId.trim().toUpperCase();
+    // Ensure if activeMemberId is already tracked, it appears cleanly
+    return items.filter(
+      (i) => !i.user?.memberId || i.user.memberId.toUpperCase() === clean || i.status === 'incomplete' || i.status === 'local_only'
+    );
+  },
+
+  markRegistrationSynced(tempId: string, memberId?: string): void {
+    removeIncompleteReg(tempId);
+    if (memberId) removeIncompleteReg(memberId);
+  },
+
+  async retryIncompleteRegistrations(cachedFallbackUser?: User | null): Promise<{
+    syncedCount: number;
+    failedCount: number;
+    restoredUser?: User;
+    message: string;
+  }> {
+    const pending = readIncompleteRegs();
+    let syncedCount = 0;
+    let failedCount = 0;
+    let restoredUser: User | undefined;
+
+    for (const rec of pending) {
+      try {
+        if (rec.user && rec.user.memberId) {
+          const mergeRes = await this.cloudMerge({ users: [rec.user] });
+          const restoreRes = await this.cloudRestoreLogin(rec.user, rec.payload?.deviceInfo, true).catch(() => null);
+          if (mergeRes?.success || restoreRes?.success) {
+            const finalUser = restoreRes?.user || rec.user;
+            upsertLocalUser(finalUser, {
+              password: rec.payload?.password,
+              securityAnswer: rec.payload?.securityAnswer,
+              paymentScreenshot: rec.payload?.paymentScreenshot,
+            });
+            await saveMemberToCloud(finalUser, {
+              password: rec.payload?.password,
+              securityQuestion: rec.payload?.securityQuestion,
+              securityAnswer: rec.payload?.securityAnswer,
+              paymentScreenshot: rec.payload?.paymentScreenshot,
+            }).catch(() => {});
+            removeIncompleteReg(rec.tempId);
+            restoredUser = finalUser;
+            syncedCount++;
+            await this.recordAuditLog({
+              eventType: 'sync_retry',
+              status: 'success',
+              memberId: finalUser.memberId,
+              memberName: finalUser.name,
+              reason: 'अधूरा/लोकल रजिस्ट्रेशन सफलतापूर्वक सर्वर पर री-सिंक हुआ',
+              source: 'server',
+            });
+          } else {
+            failedCount++;
+          }
+        } else if (rec.payload) {
+          const regRes = await safeFetch('/api/auth/register', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(rec.payload),
+          });
+          if (regRes?.success && regRes.user) {
+            upsertLocalUser(regRes.user, {
+              password: rec.payload.password,
+              securityAnswer: rec.payload.securityAnswer,
+              paymentScreenshot: rec.payload.paymentScreenshot,
+            });
+            if (regRes.sessionId) {
+              localStorage.setItem('emo_active_session_id', regRes.sessionId);
+            }
+            await saveMemberToCloud(regRes.user, {
+              password: rec.payload.password,
+              securityQuestion: rec.payload.securityQuestion,
+              securityAnswer: rec.payload.securityAnswer,
+              paymentScreenshot: rec.payload.paymentScreenshot,
+            }).catch(() => {});
+            removeIncompleteReg(rec.tempId);
+            restoredUser = regRes.user;
+            syncedCount++;
+            await this.recordAuditLog({
+              eventType: 'sync_retry',
+              status: 'success',
+              memberId: regRes.user.memberId,
+              memberName: regRes.user.name,
+              reason: 'अधूरा रजिस्ट्रेशन री-सिंक करके सर्वर पर सेव किया गया',
+              source: 'server',
+            });
+          } else {
+            failedCount++;
+          }
+        }
+      } catch {
+        failedCount++;
+      }
+    }
+
+    if (cachedFallbackUser && cachedFallbackUser.memberId) {
+      try {
+        const res = await this.cloudRestoreLogin(cachedFallbackUser, undefined, true);
+        if (res?.success && res.user) {
+          upsertLocalUser(res.user);
+          restoredUser = res.user;
+          syncedCount++;
+          await this.recordAuditLog({
+            eventType: 'sync_retry',
+            status: 'success',
+            memberId: res.user.memberId,
+            memberName: res.user.name,
+            reason: 'सेशन रिस्टोर के दौरान लोकल प्रोफ़ाइल सर्वर पर सिंक हुई',
+            source: 'server',
+          });
+        }
+      } catch {
+        failedCount++;
+      }
+    }
+
+    return {
+      syncedCount,
+      failedCount,
+      restoredUser,
+      message:
+        syncedCount > 0
+          ? `✅ ${syncedCount} अधूरा/लोकल डेटा सर्वर से सफलतापूर्वक सिंक हो गया!`
+          : 'अभी सर्वर से कनेक्शन नहीं हो पाया है — आपका डेटा लोकल डिवाइस में सुरक्षित है। कृपया थोड़ी देर बाद पुनः प्रयास करें।',
+    };
+  },
+
+  async getAdminContacts(): Promise<{ success: boolean; inquiries: ContactInquiry[] }> {
+    return await safeFetch('/api/admin/contacts');
+  },
+
+  async resolveAdminContact(id: string): Promise<{ success: boolean }> {
+    return await safeFetch(`/api/admin/contacts/${encodeURIComponent(id)}/resolve`, {
+      method: 'POST',
+    });
+  },
+
+  async getAdminIoisMonitor(): Promise<{
+    success: boolean;
+    dmConversations: Array<{ pairKey: string; userA: any; userB: any; messages: DirectMessage[]; lastTimestamp: string }>;
+    groups: Array<SocialGroup & { messages: GroupMessage[] }>;
+    posts: SocialPost[];
+    totalDmsCount: number;
+    totalGroupsCount: number;
+  }> {
+    return await safeFetch('/api/admin/iois/monitor');
+  },
+
+  async adminDeletePost(postId: string): Promise<{ success: boolean }> {
+    return await safeFetch(`/api/admin/iois/post/${encodeURIComponent(postId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async adminDeleteGroup(groupId: string): Promise<{ success: boolean }> {
+    return await safeFetch(`/api/admin/iois/group/${encodeURIComponent(groupId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  // 15. Support Chat Messages
   async getChat(memberId: string): Promise<{ success: boolean; messages: ChatMessage[] }> {
     try {
-      return await safeFetch(`/api/chat/${memberId}`);
+      return await safeFetch(`/api/chat/${encodeURIComponent(memberId)}`);
     } catch {
       const msgs = getLocalMessages();
       const filtered = msgs.filter((m) => m.memberId.toUpperCase() === memberId.trim().toUpperCase());
@@ -725,8 +1961,52 @@ export const api = {
     }
   },
 
-  // 16. Send Chat Message
-  async sendChat(payload: { memberId: string; sender: 'user' | 'admin'; text: string; linkUrl?: string; imageUrl?: string }): Promise<any> {
+  // 16. Get All Support Messages (uses live /api/chat/all first!)
+  async getAllMessages(): Promise<{ success: boolean; messages: ChatMessage[] }> {
+    try {
+      return await safeFetch('/api/chat/all');
+    } catch {
+      const msgs = getLocalMessages();
+      return { success: true, messages: msgs };
+    }
+  },
+
+  // 17. Mark Support Chat Read
+  async markChatRead(memberId: string, reader: 'admin' | 'user'): Promise<any> {
+    try {
+      await safeFetch('/api/chat/read', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ memberId, reader }),
+      });
+    } catch {
+      // Static fallback
+    }
+    const msgs = getLocalMessages();
+    let changed = false;
+    msgs.forEach((m) => {
+      if (m.memberId.toUpperCase() === memberId.trim().toUpperCase()) {
+        if ((reader === 'admin' && m.sender === 'user') || (reader === 'user' && m.sender === 'admin')) {
+          if (!m.read) {
+            m.read = true;
+            changed = true;
+          }
+        }
+      }
+    });
+    if (changed) saveLocalMessages(msgs);
+    return { success: true };
+  },
+
+  // 18. Send Support Chat Message
+  async sendChat(payload: {
+    memberId: string;
+    sender: 'user' | 'admin';
+    text: string;
+    linkUrl?: string;
+    imageUrl?: string;
+    videoUrl?: string;
+  }): Promise<any> {
     try {
       return await safeFetch('/api/chat', {
         method: 'POST',
@@ -739,9 +2019,10 @@ export const api = {
         id: `msg-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
         memberId: payload.memberId.trim().toUpperCase(),
         sender: payload.sender,
-        text: payload.text.trim(),
+        text: (payload.text || '').trim(),
         linkUrl: payload.linkUrl,
         imageUrl: payload.imageUrl,
+        videoUrl: payload.videoUrl,
         timestamp: new Date().toISOString(),
         read: false,
       };

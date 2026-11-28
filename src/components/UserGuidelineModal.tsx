@@ -5,12 +5,14 @@ interface UserGuidelineModalProps {
   isOpen: boolean;
   onClose: () => void;
   onOpenRegister?: () => void;
+  isLoggedIn?: boolean;
 }
 
 export const UserGuidelineModal: React.FC<UserGuidelineModalProps> = ({
   isOpen,
   onClose,
   onOpenRegister,
+  isLoggedIn = false,
 }) => {
   if (!isOpen) return null;
 
@@ -21,7 +23,7 @@ export const UserGuidelineModal: React.FC<UserGuidelineModalProps> = ({
           <div className="flex items-center gap-2">
             <BookOpen className="w-5 h-5 text-amber-300" />
             <h3 className="font-black text-sm sm:text-base">
-              EMO उपयोगकर्ता मार्गदर्शिका (User Guidelines)
+              EmoneyO उपयोगकर्ता मार्गदर्शिका (User Guidelines)
             </h3>
           </div>
           <button
@@ -40,10 +42,10 @@ export const UserGuidelineModal: React.FC<UserGuidelineModalProps> = ({
               नए उपयोगकर्ताओं के लिए (New User Guide):
             </h4>
             <p>
-              • अपनी आवश्यकतानुसार EMO Normal (₹10/₹50/₹100) या EMO Fast (₹100/₹500/₹1000) प्लान चुनें।<br />
+              • अपनी आवश्यकतानुसार EmoneyO Normal (₹10/₹50/₹100) या EmoneyO Fast (₹100/₹500/₹1000) प्लान चुनें।<br />
               • फॉर्म में अपना नाम, ईमेल, मोबाइल नंबर, और भुगतान प्राप्ति का UPI आईडी दर्ज करें।<br />
               • दिए गए UPI QR कोड पर फीस का भुगतान करके स्पष्ट स्क्रीनशॉट अपलोड करें।<br />
-              • WhatsApp स्टाइल में अपनी प्रोफ़ाइल फोटो को 3D फ्रेम (Fire/Water/Gold) के साथ सेट करें।
+              • अपनी प्रोफ़ाइल फोटो को 25 3D लाइव फ्रेम्स (Neon, 24K Gold, Rainbow, Fire, Water) के साथ सेट करें।
             </p>
           </div>
 
@@ -88,7 +90,7 @@ export const UserGuidelineModal: React.FC<UserGuidelineModalProps> = ({
         </div>
 
         <div className="p-3 bg-slate-100 border-t border-slate-200 flex items-center justify-between">
-          {onOpenRegister && (
+          {!isLoggedIn && onOpenRegister && (
             <button
               onClick={() => {
                 onClose();

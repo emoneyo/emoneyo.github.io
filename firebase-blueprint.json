@@ -1,0 +1,637 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Trusted administrator lookup entry keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the administrator.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified administrator email address.",
+          "maxLength": 160
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "super_admin"],
+          "description": "Administrator role."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": ["uid", "email", "role", "createdAt"]
+    },
+    "AppConfig": {
+      "title": "AppConfig",
+      "description": "Publicly readable platform configuration, plans, helpline, leader profiles, and 7-photo slider.",
+      "type": "object",
+      "properties": {
+        "helplineEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "telegramChannel": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "showWhatsApp": {
+          "type": "boolean"
+        },
+        "whatsAppNumber": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "upiId": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "upiName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "announcementText": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "announcementSpeed": {
+          "type": "string",
+          "enum": ["slow", "normal", "fast"]
+        },
+        "servicesJson": {
+          "type": "string",
+          "maxLength": 50000
+        },
+        "leaderProfilesJson": {
+          "type": "string",
+          "maxLength": 300000
+        },
+        "homeSliderPhotosJson": {
+          "type": "string",
+          "maxLength": 500000
+        },
+        "googleSheetId": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "googleSheetTitle": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "googleSheetUpdatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["helplineEmail", "upiId", "upiName", "announcementText", "updatedAt"]
+    },
+    "MemberAccount": {
+      "title": "MemberAccount",
+      "description": "Full registered EmoneyO member record protected by owner UID or admin.",
+      "type": "object",
+      "properties": {
+        "memberId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "paymentAddress": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "accountHolderType": {
+          "type": "string",
+          "enum": ["self", "parent"]
+        },
+        "planId": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "planName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "planAmount": {
+          "type": "number"
+        },
+        "sponsorId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "sponsorName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "bio": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "coverTheme": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "profilePic": {
+          "type": "string",
+          "maxLength": 400000
+        },
+        "personalQrLink": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "avatarFrame": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "verificationStatus": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "canShareReferral": {
+          "type": "boolean"
+        },
+        "mustUpdatePassword": {
+          "type": "boolean"
+        },
+        "registeredBySponsor": {
+          "type": "boolean"
+        },
+        "activeSessionId": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "profileViewsCount": {
+          "type": "number"
+        },
+        "privacyHidePhone": {
+          "type": "boolean"
+        },
+        "privacyHidePayment": {
+          "type": "boolean"
+        },
+        "privacyHideEmail": {
+          "type": "boolean"
+        },
+        "privacyHideSponsor": {
+          "type": "boolean"
+        },
+        "registrationDate": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "memberId",
+        "ownerUid",
+        "name",
+        "email",
+        "phone",
+        "planId",
+        "planAmount",
+        "sponsorId",
+        "verificationStatus",
+        "canShareReferral",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MemberPrivateVault": {
+      "title": "MemberPrivateVault",
+      "description": "Isolated private credentials, security question, screenshot, and audit trail for a member.",
+      "type": "object",
+      "properties": {
+        "memberId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "password": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "securityQuestion": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "securityAnswer": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "paymentScreenshot": {
+          "type": "string",
+          "maxLength": 500000
+        },
+        "editHistoryJson": {
+          "type": "string",
+          "maxLength": 50000
+        },
+        "originalRegistrationJson": {
+          "type": "string",
+          "maxLength": 10000
+        },
+        "activeDevicesJson": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "paymentAddress": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "accountHolderType": {
+          "type": "string",
+          "enum": ["self", "parent"]
+        },
+        "planId": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "planName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "planAmount": {
+          "type": "number"
+        },
+        "verificationStatus": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "rejectionReason": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "verifiedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["memberId", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "PublicMemberProfile": {
+      "title": "PublicMemberProfile",
+      "description": "Non-PII public member card and IOIS profile directory entry.",
+      "type": "object",
+      "properties": {
+        "memberId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "planName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "planAmount": {
+          "type": "number"
+        },
+        "verificationStatus": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "avatarFrame": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "profilePic": {
+          "type": "string",
+          "maxLength": 400000
+        },
+        "bio": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "sponsorId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["memberId", "ownerUid", "name", "verificationStatus", "createdAt", "updatedAt"]
+    },
+    "SupportChatMessage": {
+      "title": "SupportChatMessage",
+      "description": "Admin-to-member support conversation message.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "memberId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sender": {
+          "type": "string",
+          "enum": ["user", "admin"]
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "read": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "memberId", "ownerUid", "sender", "text", "read", "createdAt"]
+    },
+    "DirectChatMessage": {
+      "title": "DirectChatMessage",
+      "description": "IOIS CHAT & HELP 1-on-1 message strictly readable by sender, receiver, or admin.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fromUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "toUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fromMemberId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "toMemberId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "read": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "fromUid", "toUid", "fromMemberId", "toMemberId", "text", "read", "createdAt"]
+    },
+    "ContactInquiry": {
+      "title": "ContactInquiry",
+      "description": "Submitted Contact Us support inquiry.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "submitterUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "subject": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000
+        },
+        "status": {
+          "type": "string",
+          "enum": ["new", "resolved"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "submitterUid", "name", "message", "status", "createdAt"]
+    },
+    "AuditLogRecord": {
+      "title": "AuditLogRecord",
+      "description": "Append-only registration, login, verification, and sync audit event record.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "eventType": {
+          "type": "string",
+          "enum": ["registration", "sponsor_join", "login", "session_restore", "verification", "sync_retry"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["success", "failed", "incomplete", "rejected", "pending"]
+        },
+        "memberId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "identifier": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "memberName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "deviceSummary": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "source": {
+          "type": "string",
+          "enum": ["server", "local_fallback", "cloud"]
+        },
+        "timestamp": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerUid", "eventType", "status", "source", "timestamp", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Administrator registry keyed by Firebase Auth UID."
+    },
+    "/appConfig/{configId}": {
+      "schema": { "$ref": "#/entities/AppConfig" },
+      "description": "Public platform settings, plans, leader profiles, and 7-photo home slider."
+    },
+    "/members/{memberId}": {
+      "schema": { "$ref": "#/entities/MemberAccount" },
+      "description": "Durable EmoneyO member accounts protected against accidental deletion."
+    },
+    "/members/{memberId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/MemberPrivateVault" },
+      "description": "Private member credentials, screenshots, and audit history isolated under parent member."
+    },
+    "/publicProfiles/{memberId}": {
+      "schema": { "$ref": "#/entities/PublicMemberProfile" },
+      "description": "Non-PII public member profile directory for sponsor verification and IOIS lookup."
+    },
+    "/supportMessages/{msgId}": {
+      "schema": { "$ref": "#/entities/SupportChatMessage" },
+      "description": "Two-way support messages scoped to ownerUid or Admin."
+    },
+    "/directMessages/{msgId}": {
+      "schema": { "$ref": "#/entities/DirectChatMessage" },
+      "description": "1-on-1 IOIS direct messages scoped to sender, recipient, or Admin."
+    },
+    "/contactInquiries/{inquiryId}": {
+      "schema": { "$ref": "#/entities/ContactInquiry" },
+      "description": "Contact Us inquiries scoped to submitterUid or Admin."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLogRecord" },
+      "description": "Immutable registration, login, and sync audit trail scoped to ownerUid or Admin."
+    }
+  }
+}

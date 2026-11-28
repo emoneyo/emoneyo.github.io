@@ -1,0 +1,479 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 0. Global Safety Net (Default-Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ==================== PRIMITIVES ====================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'newuserhelpline@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // ==================== VALIDATION BLUEPRINTS ====================
+    function isValidAdminDoc(data, docId) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'role', 'createdAt'])
+        && data.uid is string && data.uid == docId && data.uid.size() <= 128
+        && data.email is string && data.email.size() <= 160
+        && data.role in ['admin', 'super_admin']
+        && data.createdAt == request.time;
+    }
+
+    function isValidAppConfig(data) {
+      return data.keys().hasAll(['helplineEmail', 'upiId', 'upiName', 'announcementText', 'updatedAt'])
+        && data.keys().hasOnly([
+          'helplineEmail', 'telegramChannel', 'showWhatsApp', 'whatsAppNumber',
+          'upiId', 'upiName', 'announcementText', 'announcementSpeed',
+          'servicesJson', 'leaderProfilesJson', 'homeSliderPhotosJson',
+          'googleSheetId', 'googleSheetTitle', 'googleSheetUpdatedAt', 'updatedAt'
+        ])
+        && data.helplineEmail is string && data.helplineEmail.size() <= 160
+        && (!('telegramChannel' in data) || (data.telegramChannel is string && data.telegramChannel.size() <= 300))
+        && (!('showWhatsApp' in data) || data.showWhatsApp is bool)
+        && (!('whatsAppNumber' in data) || (data.whatsAppNumber is string && data.whatsAppNumber.size() <= 30))
+        && data.upiId is string && data.upiId.size() <= 120
+        && data.upiName is string && data.upiName.size() <= 120
+        && data.announcementText is string && data.announcementText.size() <= 1500
+        && (!('announcementSpeed' in data) || data.announcementSpeed in ['slow', 'normal', 'fast'])
+        && (!('servicesJson' in data) || (data.servicesJson is string && data.servicesJson.size() <= 50000))
+        && (!('leaderProfilesJson' in data) || (data.leaderProfilesJson is string && data.leaderProfilesJson.size() <= 300000))
+        && (!('homeSliderPhotosJson' in data) || (data.homeSliderPhotosJson is string && data.homeSliderPhotosJson.size() <= 500000))
+        && (!('googleSheetId' in data) || (data.googleSheetId is string && data.googleSheetId.size() <= 200))
+        && (!('googleSheetTitle' in data) || (data.googleSheetTitle is string && data.googleSheetTitle.size() <= 200))
+        && (!('googleSheetUpdatedAt' in data) || (data.googleSheetUpdatedAt is string && data.googleSheetUpdatedAt.size() <= 64))
+        && data.updatedAt == request.time;
+    }
+
+    function isValidMember(data, docId) {
+      return data.keys().hasAll([
+          'memberId', 'ownerUid', 'name', 'email', 'phone',
+          'planId', 'planAmount', 'sponsorId', 'verificationStatus',
+          'canShareReferral', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'memberId', 'ownerUid', 'username', 'name', 'email', 'phone',
+          'paymentAddress', 'accountHolderType', 'planId', 'planName', 'planAmount',
+          'sponsorId', 'sponsorName', 'bio', 'coverTheme', 'profilePic',
+          'personalQrLink', 'avatarFrame', 'verificationStatus', 'rejectionReason',
+          'canShareReferral', 'mustUpdatePassword', 'registeredBySponsor',
+          'activeSessionId', 'profileViewsCount',
+          'privacyHidePhone', 'privacyHidePayment', 'privacyHideEmail', 'privacyHideSponsor',
+          'registrationDate', 'createdAt', 'updatedAt'
+        ])
+        && data.memberId is string && data.memberId == docId && isValidId(data.memberId) && data.memberId.size() <= 64
+        && data.ownerUid is string && isValidId(data.ownerUid)
+        && (!('username' in data) || (data.username is string && data.username.size() <= 40))
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.email is string && data.email.size() <= 160
+        && data.phone is string && data.phone.size() <= 30
+        && (!('paymentAddress' in data) || (data.paymentAddress is string && data.paymentAddress.size() <= 160))
+        && (!('accountHolderType' in data) || data.accountHolderType in ['self', 'parent'])
+        && data.planId is string && data.planId.size() <= 40
+        && (!('planName' in data) || (data.planName is string && data.planName.size() <= 120))
+        && data.planAmount is number && data.planAmount >= 0
+        && data.sponsorId is string && data.sponsorId.size() <= 64
+        && (!('sponsorName' in data) || (data.sponsorName is string && data.sponsorName.size() <= 120))
+        && (!('bio' in data) || (data.bio is string && data.bio.size() <= 600))
+        && (!('coverTheme' in data) || (data.coverTheme is string && data.coverTheme.size() <= 120))
+        && (!('profilePic' in data) || (data.profilePic is string && data.profilePic.size() <= 400000))
+        && (!('personalQrLink' in data) || (data.personalQrLink is string && data.personalQrLink.size() <= 500))
+        && (!('avatarFrame' in data) || (data.avatarFrame is string && data.avatarFrame.size() <= 60))
+        && data.verificationStatus in ['pending', 'approved', 'rejected']
+        && (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 400))
+        && data.canShareReferral is bool
+        && (!('mustUpdatePassword' in data) || data.mustUpdatePassword is bool)
+        && (!('registeredBySponsor' in data) || data.registeredBySponsor is bool)
+        && (!('activeSessionId' in data) || (data.activeSessionId is string && data.activeSessionId.size() <= 120))
+        && (!('profileViewsCount' in data) || (data.profileViewsCount is number && data.profileViewsCount >= 0))
+        && (!('privacyHidePhone' in data) || data.privacyHidePhone is bool)
+        && (!('privacyHidePayment' in data) || data.privacyHidePayment is bool)
+        && (!('privacyHideEmail' in data) || data.privacyHideEmail is bool)
+        && (!('privacyHideSponsor' in data) || data.privacyHideSponsor is bool)
+        && (!('registrationDate' in data) || (data.registrationDate is string && data.registrationDate.size() <= 64))
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidMemberPrivate(data, memberId) {
+      return data.keys().hasAll(['memberId', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'memberId', 'ownerUid', 'password', 'securityQuestion', 'securityAnswer',
+          'paymentScreenshot', 'editHistoryJson', 'originalRegistrationJson', 'activeDevicesJson',
+          'paymentAddress', 'accountHolderType', 'planId', 'planName', 'planAmount',
+          'verificationStatus', 'rejectionReason', 'verifiedAt',
+          'createdAt', 'updatedAt'
+        ])
+        && data.memberId is string && data.memberId == memberId && data.memberId.size() <= 64
+        && data.ownerUid is string && isValidId(data.ownerUid)
+        && (!('password' in data) || (data.password is string && data.password.size() <= 200))
+        && (!('securityQuestion' in data) || (data.securityQuestion is string && data.securityQuestion.size() <= 200))
+        && (!('securityAnswer' in data) || (data.securityAnswer is string && data.securityAnswer.size() <= 200))
+        && (!('paymentScreenshot' in data) || (data.paymentScreenshot is string && data.paymentScreenshot.size() <= 500000))
+        && (!('editHistoryJson' in data) || (data.editHistoryJson is string && data.editHistoryJson.size() <= 50000))
+        && (!('originalRegistrationJson' in data) || (data.originalRegistrationJson is string && data.originalRegistrationJson.size() <= 10000))
+        && (!('activeDevicesJson' in data) || (data.activeDevicesJson is string && data.activeDevicesJson.size() <= 20000))
+        && (!('paymentAddress' in data) || (data.paymentAddress is string && data.paymentAddress.size() <= 160))
+        && (!('accountHolderType' in data) || data.accountHolderType in ['self', 'parent'])
+        && (!('planId' in data) || (data.planId is string && data.planId.size() <= 40))
+        && (!('planName' in data) || (data.planName is string && data.planName.size() <= 120))
+        && (!('planAmount' in data) || (data.planAmount is number && data.planAmount >= 0))
+        && (!('verificationStatus' in data) || data.verificationStatus in ['pending', 'approved', 'rejected'])
+        && (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 400))
+        && (!('verifiedAt' in data) || (data.verifiedAt is string && data.verifiedAt.size() <= 64))
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidPublicProfile(data, docId) {
+      return data.keys().hasAll(['memberId', 'ownerUid', 'name', 'verificationStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'memberId', 'ownerUid', 'username', 'name', 'planName', 'planAmount',
+          'verificationStatus', 'avatarFrame', 'profilePic', 'bio', 'sponsorId',
+          'createdAt', 'updatedAt'
+        ])
+        && data.memberId is string && data.memberId == docId && data.memberId.size() <= 64
+        && data.ownerUid is string && isValidId(data.ownerUid)
+        && (!('username' in data) || (data.username is string && data.username.size() <= 40))
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && (!('planName' in data) || (data.planName is string && data.planName.size() <= 120))
+        && (!('planAmount' in data) || (data.planAmount is number && data.planAmount >= 0))
+        && data.verificationStatus in ['pending', 'approved', 'rejected']
+        && (!('avatarFrame' in data) || (data.avatarFrame is string && data.avatarFrame.size() <= 60))
+        && (!('profilePic' in data) || (data.profilePic is string && data.profilePic.size() <= 400000))
+        && (!('bio' in data) || (data.bio is string && data.bio.size() <= 600))
+        && (!('sponsorId' in data) || (data.sponsorId is string && data.sponsorId.size() <= 64))
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidSupportMessage(data, msgId) {
+      return data.keys().hasAll(['id', 'memberId', 'ownerUid', 'sender', 'text', 'read', 'createdAt'])
+        && data.keys().hasOnly(['id', 'memberId', 'ownerUid', 'sender', 'text', 'imageUrl', 'videoUrl', 'linkUrl', 'read', 'createdAt'])
+        && data.id is string && data.id == msgId && data.id.size() <= 128
+        && data.memberId is string && data.memberId.size() <= 64
+        && data.ownerUid is string && isValidId(data.ownerUid)
+        && data.sender in ['user', 'admin']
+        && data.text is string && data.text.size() <= 4000
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 400000))
+        && (!('videoUrl' in data) || (data.videoUrl is string && data.videoUrl.size() <= 500000))
+        && (!('linkUrl' in data) || (data.linkUrl is string && data.linkUrl.size() <= 500))
+        && data.read is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidDirectMessage(data, msgId) {
+      return data.keys().hasAll(['id', 'fromUid', 'toUid', 'fromMemberId', 'toMemberId', 'text', 'read', 'createdAt'])
+        && data.keys().hasOnly(['id', 'fromUid', 'toUid', 'fromMemberId', 'toMemberId', 'text', 'imageUrl', 'videoUrl', 'linkUrl', 'read', 'createdAt'])
+        && data.id is string && data.id == msgId && data.id.size() <= 128
+        && data.fromUid is string && isValidId(data.fromUid)
+        && data.toUid is string && isValidId(data.toUid)
+        && data.fromMemberId is string && data.fromMemberId.size() <= 64
+        && data.toMemberId is string && data.toMemberId.size() <= 64
+        && data.text is string && data.text.size() <= 4000
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 400000))
+        && (!('videoUrl' in data) || (data.videoUrl is string && data.videoUrl.size() <= 500000))
+        && (!('linkUrl' in data) || (data.linkUrl is string && data.linkUrl.size() <= 500))
+        && data.read is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidContactInquiry(data, inquiryId) {
+      return data.keys().hasAll(['id', 'submitterUid', 'name', 'message', 'status', 'createdAt'])
+        && data.keys().hasOnly(['id', 'submitterUid', 'name', 'email', 'phone', 'subject', 'message', 'status', 'createdAt'])
+        && data.id is string && data.id == inquiryId && data.id.size() <= 128
+        && data.submitterUid is string && isValidId(data.submitterUid)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && (!('email' in data) || (data.email is string && data.email.size() <= 160))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 30))
+        && (!('subject' in data) || (data.subject is string && data.subject.size() <= 160))
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 4000
+        && data.status in ['new', 'resolved']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAuditLog(data, logId) {
+      return data.keys().hasAll(['id', 'ownerUid', 'eventType', 'status', 'source', 'timestamp', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'ownerUid', 'eventType', 'status', 'memberId', 'identifier',
+          'memberName', 'email', 'phone', 'reason', 'deviceSummary',
+          'source', 'timestamp', 'createdAt'
+        ])
+        && data.id is string && data.id == logId && data.id.size() <= 128
+        && data.ownerUid is string && isValidId(data.ownerUid)
+        && data.eventType in ['registration', 'sponsor_join', 'login', 'session_restore', 'verification', 'sync_retry']
+        && data.status in ['success', 'failed', 'incomplete', 'rejected', 'pending']
+        && (!('memberId' in data) || (data.memberId is string && data.memberId.size() <= 64))
+        && (!('identifier' in data) || (data.identifier is string && data.identifier.size() <= 160))
+        && (!('memberName' in data) || (data.memberName is string && data.memberName.size() <= 120))
+        && (!('email' in data) || (data.email is string && data.email.size() <= 160))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 30))
+        && (!('reason' in data) || (data.reason is string && data.reason.size() <= 400))
+        && (!('deviceSummary' in data) || (data.deviceSummary is string && data.deviceSummary.size() <= 400))
+        && data.source in ['server', 'local_fallback', 'cloud']
+        && data.timestamp is string && data.timestamp.size() <= 64
+        && data.createdAt is timestamp;
+    }
+
+    // ==================== COLLECTION RULES ====================
+
+    // Connection health check endpoint (getDocFromServer on boot)
+    match /test/connection {
+      allow get: if true;
+      allow list, create, update, delete: if false;
+    }
+
+    // Admin UID registry
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isVerifiedUser() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) && isAdmin() && isValidAdminDoc(incoming(), uid);
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // Public platform configuration (NO adminPassword stored here)
+    match /appConfig/{configId} {
+      allow get: if isValidId(configId);
+      allow list: if false;
+      allow create, update: if isValidId(configId) && isAdmin() && isValidAppConfig(incoming());
+      allow delete: if false;
+    }
+
+    // Durable Member Accounts (Non-deletable!)
+    match /members/{memberId} {
+      allow get: if isValidId(memberId) && (
+        isAdmin() ||
+        (isVerifiedUser() && existing().ownerUid == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
+
+      allow create: if isValidId(memberId) && isVerifiedUser() && isValidMember(incoming(), memberId)
+        && incoming().createdAt == request.time
+        && (
+          isAdmin() ||
+          (
+            incoming().ownerUid == request.auth.uid &&
+            incoming().verificationStatus == 'pending' &&
+            incoming().canShareReferral == false
+          )
+        );
+
+      allow update: if isValidId(memberId) && isVerifiedUser() && isValidMember(incoming(), memberId)
+        && incoming().memberId == existing().memberId
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          (
+            existing().ownerUid == request.auth.uid &&
+            incoming().ownerUid == existing().ownerUid &&
+            incoming().verificationStatus == existing().verificationStatus &&
+            incoming().canShareReferral == existing().canShareReferral &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'username', 'name', 'email', 'phone', 'paymentAddress',
+              'bio', 'coverTheme', 'profilePic', 'personalQrLink', 'avatarFrame',
+              'mustUpdatePassword', 'activeSessionId', 'profileViewsCount',
+              'privacyHidePhone', 'privacyHidePayment', 'privacyHideEmail', 'privacyHideSponsor',
+              'updatedAt'
+            ])
+          )
+        );
+
+      // Strict Zero-Delete Guarantee: Registered member records can NEVER be deleted
+      allow delete: if false;
+
+      // Private credentials & audit trail subcollection (Master Gate checks parent member)
+      match /private/{docId} {
+        allow get: if isValidId(memberId) && isValidId(docId) && (
+          isAdmin() ||
+          (isVerifiedUser() && get(/databases/$(database)/documents/members/$(memberId)).data.ownerUid == request.auth.uid)
+        );
+        allow list: if isAdmin();
+
+        allow create: if isValidId(memberId) && isValidId(docId) && isVerifiedUser()
+          && isValidMemberPrivate(incoming(), memberId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/members/$(memberId))
+          && (
+            isAdmin() ||
+            (
+              incoming().ownerUid == request.auth.uid &&
+              get(/databases/$(database)/documents/members/$(memberId)).data.ownerUid == request.auth.uid
+            )
+          );
+
+        allow update: if isValidId(memberId) && isValidId(docId) && isVerifiedUser()
+          && isValidMemberPrivate(incoming(), memberId)
+          && incoming().memberId == existing().memberId
+          && incoming().createdAt == existing().createdAt
+          && (
+            isAdmin() ||
+            (
+              existing().ownerUid == request.auth.uid &&
+              incoming().ownerUid == existing().ownerUid &&
+              get(/databases/$(database)/documents/members/$(memberId)).data.ownerUid == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'password', 'securityQuestion', 'securityAnswer',
+                'editHistoryJson', 'activeDevicesJson', 'updatedAt'
+              ])
+            )
+          );
+
+        allow delete: if false;
+      }
+    }
+
+    // Non-PII Public Member Profiles
+    match /publicProfiles/{memberId} {
+      allow get: if isValidId(memberId);
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
+
+      allow create: if isValidId(memberId) && isVerifiedUser() && isValidPublicProfile(incoming(), memberId)
+        && incoming().createdAt == request.time
+        && (
+          isAdmin() ||
+          (
+            incoming().ownerUid == request.auth.uid &&
+            incoming().verificationStatus == 'pending'
+          )
+        );
+
+      allow update: if isValidId(memberId) && isVerifiedUser() && isValidPublicProfile(incoming(), memberId)
+        && incoming().memberId == existing().memberId
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          (
+            existing().ownerUid == request.auth.uid &&
+            incoming().ownerUid == existing().ownerUid &&
+            incoming().verificationStatus == existing().verificationStatus &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'username', 'name', 'avatarFrame', 'profilePic', 'bio', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // Support Chat Messages (Admin <-> Member)
+    match /supportMessages/{msgId} {
+      allow get: if isValidId(msgId) && (
+        isAdmin() ||
+        (isVerifiedUser() && existing().ownerUid == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
+
+      allow create: if isValidId(msgId) && isVerifiedUser() && isValidSupportMessage(incoming(), msgId)
+        && incoming().createdAt == request.time
+        && (isAdmin() || (incoming().ownerUid == request.auth.uid && incoming().sender == 'user'));
+
+      allow update: if isValidId(msgId) && isVerifiedUser() && isValidSupportMessage(incoming(), msgId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().ownerUid == existing().ownerUid
+        && (
+          isAdmin() ||
+          (
+            existing().ownerUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['read'])
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // 1-on-1 IOIS Direct Messages
+    match /directMessages/{msgId} {
+      allow get: if isValidId(msgId) && (
+        isAdmin() ||
+        (isVerifiedUser() && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid))
+      );
+      allow list: if isAdmin() || (
+        isVerifiedUser() && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid)
+      );
+
+      allow create: if isValidId(msgId) && isVerifiedUser() && isValidDirectMessage(incoming(), msgId)
+        && incoming().createdAt == request.time
+        && (isAdmin() || incoming().fromUid == request.auth.uid);
+
+      allow update: if isValidId(msgId) && isVerifiedUser() && isValidDirectMessage(incoming(), msgId)
+        && incoming().id == existing().id
+        && incoming().fromUid == existing().fromUid
+        && incoming().toUid == existing().toUid
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          (
+            existing().toUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['read'])
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // Contact Us Inquiries
+    match /contactInquiries/{inquiryId} {
+      allow get: if isValidId(inquiryId) && (
+        isAdmin() ||
+        (isVerifiedUser() && existing().submitterUid == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.submitterUid == request.auth.uid);
+
+      allow create: if isValidId(inquiryId) && isVerifiedUser() && isValidContactInquiry(incoming(), inquiryId)
+        && incoming().createdAt == request.time
+        && incoming().submitterUid == request.auth.uid
+        && incoming().status == 'new';
+
+      allow update: if isValidId(inquiryId) && isAdmin() && isValidContactInquiry(incoming(), inquiryId)
+        && incoming().id == existing().id
+        && incoming().submitterUid == existing().submitterUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+
+      allow delete: if false;
+    }
+
+    // Immutable Registration / Login / Sync Audit Logs
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && (
+        isAdmin() ||
+        (isVerifiedUser() && existing().ownerUid == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
+
+      allow create: if isValidId(logId) && isVerifiedUser() && isValidAuditLog(incoming(), logId)
+        && incoming().createdAt == request.time
+        && (isAdmin() || incoming().ownerUid == request.auth.uid);
+
+      allow update: if false;
+      allow delete: if false;
+    }
+  }
+}

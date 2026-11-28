@@ -1,14 +1,98 @@
 import express, { Request, Response } from 'express';
 import fs from 'fs';
+import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
+import { WebSocketServer, WebSocket } from 'ws';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = 3000;
 const DATA_FILE = path.resolve(__dirname, 'server-data.json');
+const VAULTS_ROOT = path.resolve(__dirname, 'server-vaults');
+
+function sanitizeMemberIdForPath(memberId: string): string | null {
+  const clean = String(memberId || '').trim().toUpperCase();
+  if (!clean || !/^[A-Z0-9_\-]{3,64}$/.test(clean)) return null;
+  return clean;
+}
+
+function writeSeparatedMemberVaults(user: UserRecord): void {
+  try {
+    const safeId = sanitizeMemberIdForPath(user.memberId);
+    if (!safeId) return;
+    const memberDir = path.resolve(VAULTS_ROOT, safeId);
+    if (!memberDir.startsWith(VAULTS_ROOT + path.sep)) return;
+    if (!fs.existsSync(memberDir)) {
+      fs.mkdirSync(memberDir, { recursive: true });
+    }
+
+    const identityPayload = {
+      memberId: user.memberId,
+      username: user.username || '',
+      name: user.name,
+      email: user.email,
+      phone: user.phone,
+      bio: user.bio || '',
+      coverTheme: user.coverTheme || '',
+      profilePic: user.profilePic || '',
+      personalQrLink: user.personalQrLink || '',
+      avatarFrame: user.avatarFrame || 'rainbow_vortex',
+      sponsorId: user.sponsorId,
+      sponsorName: user.sponsorName,
+      privacySettings: user.privacySettings,
+      friends: user.friends || [],
+      profileViewsCount: user.profileViewsCount || 0,
+      registrationDate: user.registrationDate,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const paymentsPayload = {
+      memberId: user.memberId,
+      paymentAddress: user.paymentAddress,
+      accountHolderType: user.accountHolderType || 'self',
+      planId: user.planId,
+      planName: user.planName,
+      planAmount: user.planAmount,
+      paymentScreenshot: user.paymentScreenshot || '',
+      verificationStatus: user.verificationStatus,
+      rejectionReason: user.rejectionReason || '',
+      canShareReferral: user.canShareReferral,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const securityPayload = {
+      memberId: user.memberId,
+      password: user.password,
+      securityQuestion: user.securityQuestion,
+      securityAnswer: user.securityAnswer,
+      mustUpdatePassword: Boolean(user.mustUpdatePassword),
+      registeredBySponsor: Boolean(user.registeredBySponsor),
+      originalRegistration: user.originalRegistration,
+      editHistory: user.editHistory || [],
+      updatedAt: new Date().toISOString(),
+    };
+
+    const devicesPayload = {
+      memberId: user.memberId,
+      activeSessionId: user.activeSessionId || '',
+      activeDevices: user.activeDevices || [],
+      updatedAt: new Date().toISOString(),
+    };
+
+    fs.writeFileSync(path.join(memberDir, 'identity.json'), JSON.stringify(identityPayload, null, 2), 'utf-8');
+    fs.writeFileSync(path.join(memberDir, 'payments.json'), JSON.stringify(paymentsPayload, null, 2), 'utf-8');
+    fs.writeFileSync(path.join(memberDir, 'security.json'), JSON.stringify(securityPayload, null, 2), 'utf-8');
+    fs.writeFileSync(path.join(memberDir, 'devices.json'), JSON.stringify(devicesPayload, null, 2), 'utf-8');
+  } catch (err) {
+    console.error('Error writing separated member vaults:', err);
+  }
+}
+
+export const FORCE_LOGOUT_WARNING =
+  'आपके नए डिवाइस में लॉगिन होने की वजह से वर्तमान डिवाइस से लॉग आउट हुआ है। अगर आप ही थे तो कोई बात नहीं, अन्यथा अपना पासवर्ड बदलें और अपना पासवर्ड किसी के साथ भी शेयर न करें — ऑफिशियल टीम, एडमिन या किसी अधिकारी के साथ भी नहीं। अपनी प्राइवेसी अपने हाथ में सुरक्षित रखें। ऑफिशियल हेल्पलाइन (HELP LINE) पर भी कोई OTP, पिन या पासवर्ड बिल्कुल शेयर न करें।';
 
 export interface DeviceSession {
   deviceId: string;
@@ -21,13 +105,24 @@ export interface DeviceSession {
   isCurrent?: boolean;
 }
 
-// Initial seed data if file doesn't exist
+interface ProfileViewRecord {
+  viewerId: string;
+  viewerName: string;
+  viewerUsername?: string;
+  viewerPic?: string;
+  viewerFrame?: string;
+  timestamp: string;
+}
+
 interface UserRecord {
   memberId: string;
+  username?: string;
   name: string;
   email: string;
   phone: string;
   password: string;
+  bio?: string;
+  coverTheme?: string;
   paymentAddress: string;
   accountHolderType?: 'self' | 'parent';
   planId: string;
@@ -37,7 +132,7 @@ interface UserRecord {
   sponsorName: string;
   profilePic?: string;
   personalQrLink?: string;
-  avatarFrame?: 'fire' | 'water' | 'gold' | 'classic';
+  avatarFrame?: string;
   privacySettings: {
     hidePhone: boolean;
     hidePayment: boolean;
@@ -45,6 +140,14 @@ interface UserRecord {
     hideSponsor?: boolean;
   };
   activeDevices?: DeviceSession[];
+  activeSessionId?: string;
+  mustUpdatePassword?: boolean;
+  registeredBySponsor?: boolean;
+  friends?: string[];
+  friendRequestsSent?: string[];
+  friendRequestsReceived?: string[];
+  profileViewsCount?: number;
+  profileViewers?: ProfileViewRecord[];
   paymentScreenshot?: string;
   verificationStatus: 'pending' | 'approved' | 'rejected';
   rejectionReason?: string;
@@ -75,9 +178,81 @@ interface ChatMessage {
   sender: 'user' | 'admin';
   text: string;
   imageUrl?: string;
+  videoUrl?: string;
   linkUrl?: string;
   timestamp: string;
   read: boolean;
+}
+
+interface DirectMessage {
+  id: string;
+  fromMemberId: string;
+  toMemberId: string;
+  text: string;
+  imageUrl?: string;
+  videoUrl?: string;
+  linkUrl?: string;
+  timestamp: string;
+  read: boolean;
+}
+
+interface SocialGroup {
+  id: string;
+  name: string;
+  description?: string;
+  avatarEmoji?: string;
+  createdBy: string;
+  members: string[];
+  createdAt: string;
+}
+
+interface GroupMessage {
+  id: string;
+  groupId: string;
+  senderId: string;
+  senderName: string;
+  senderUsername?: string;
+  senderPic?: string;
+  senderFrame?: string;
+  text: string;
+  imageUrl?: string;
+  videoUrl?: string;
+  linkUrl?: string;
+  timestamp: string;
+  readBy: string[];
+}
+
+interface SocialPost {
+  id: string;
+  authorId: string;
+  authorName: string;
+  authorUsername?: string;
+  authorPic?: string;
+  authorFrame?: string;
+  text: string;
+  imageUrl?: string;
+  videoUrl?: string;
+  linkUrl?: string;
+  likes: string[];
+  createdAt: string;
+}
+
+interface ContactInquiry {
+  id: string;
+  name: string;
+  email: string;
+  phone: string;
+  subject: string;
+  message: string;
+  createdAt: string;
+  status: 'new' | 'resolved';
+}
+
+interface HomeSliderPhoto {
+  id: string;
+  imageUrl: string;
+  caption?: string;
+  linkUrl?: string;
 }
 
 interface SystemSettings {
@@ -99,15 +274,56 @@ interface SystemSettings {
     levels?: Array<{ level: number; amount: number }>;
     perDownline?: number;
   }>;
+  leaderProfiles?: {
+    founder: {
+      name: string;
+      role: string;
+      bio: string;
+      contact: string;
+      dp: string;
+    };
+    support: {
+      name: string;
+      role: string;
+      bio: string;
+      contact: string;
+      dp: string;
+    };
+  };
+  homeSliderPhotos?: HomeSliderPhoto[];
+  googleSheetId?: string;
+  googleSheetTitle?: string;
+  googleSheetUpdatedAt?: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  timestamp: string;
+  eventType: 'registration' | 'sponsor_join' | 'login' | 'session_restore' | 'verification' | 'sync_retry';
+  status: 'success' | 'failed' | 'incomplete' | 'rejected' | 'pending';
+  memberId?: string;
+  identifier?: string;
+  memberName?: string;
+  email?: string;
+  phone?: string;
+  reason?: string;
+  deviceInfo?: Partial<DeviceSession> & { userAgent?: string };
+  deviceSummary?: string;
+  source?: 'server' | 'local_fallback' | 'cloud';
 }
 
 interface DatabaseSchema {
   users: UserRecord[];
   messages: ChatMessage[];
+  directMessages: DirectMessage[];
+  groups: SocialGroup[];
+  groupMessages: GroupMessage[];
+  socialPosts: SocialPost[];
+  contactInquiries: ContactInquiry[];
+  auditLogs: AuditLogEntry[];
   settings: SystemSettings;
 }
 
-// Default system settings
 const defaultSettings: SystemSettings = {
   adminPassword: 'EMOADMIN',
   helplineEmail: 'newuserhelpline@gmail.com',
@@ -116,7 +332,8 @@ const defaultSettings: SystemSettings = {
   whatsAppNumber: '8877490845',
   upiId: '8877490845@spicepay',
   upiName: 'Vikas Kumar',
-  announcementText: '🚨🚨🚨 Attention Everybody 🚨🚨🚨 आ गया पैसा कमाने के लिए ऑनलाइन का बेस्ट तरीका! अब कोई भी कमा सकता है कम समय में ज्यादा से ज्यादा पैसा। EmoneyO NORMAL & FAST INCOME SERVICE से अभी जुड़ें!',
+  announcementText:
+    '🚨🚨🚨 Attention Everybody 🚨🚨🚨 आ गया पैसा कमाने के लिए ऑनलाइन का बेस्ट तरीका! अब कोई भी कमा सकता है कम समय में ज्यादा से ज्यादा पैसा। EmoneyO NORMAL & FAST INCOME SERVICE से अभी जुड़ें!',
   announcementSpeed: 'slow',
   services: [
     {
@@ -180,15 +397,34 @@ const defaultSettings: SystemSettings = {
       ],
     },
   ],
+  leaderProfiles: {
+    founder: {
+      name: 'विकास कुमार (Vikas Kumar)',
+      role: 'संस्थापक एवं मुख्य कार्यकारी (Founder & CEO)',
+      bio: 'डिजिटल नेटवर्किंग, फिनटेक समाधान एवं कम्यूनिटी बिल्डिंग में 5+ वर्षों का अनुभव।',
+      contact: 'newuserhelpline@gmail.com',
+      dp: './emoneyo-logo.png',
+    },
+    support: {
+      name: 'EmoneyO ऑपरेशंस व सपोर्ट टीम',
+      role: '24x7 वेरिफिकेशन व तकनीकी सुरक्षा डेस्क',
+      bio: 'सदस्यों के पेमेंट स्क्रीनशॉट की पुष्टि, सिंगल-डिवाइस सुरक्षा तथा IOIS CHAT & HELP सपोर्ट का निर्वहन।',
+      contact: '@NEWUSERHELPLINE (Telegram)',
+      dp: './emoneyo-logo.png',
+    },
+  },
+  homeSliderPhotos: [],
 };
 
-// Seed default admin and sample verified sponsor
 const defaultAdminUser: UserRecord = {
   memberId: 'EMO10ADMIN01',
+  username: 'vikas_admin',
   name: 'Vikas Kumar (Founder)',
   email: 'newuserhelpline@gmail.com',
   phone: '8877490845',
   password: 'Password@123',
+  bio: 'Official EmoneyO Founder & IOIS CHAT & HELP Community Lead.',
+  coverTheme: 'from-blue-700 via-indigo-700 to-purple-800',
   paymentAddress: '8877490845@spicepay',
   accountHolderType: 'self',
   planId: 'fast_1000',
@@ -198,8 +434,13 @@ const defaultAdminUser: UserRecord = {
   sponsorName: 'EmoneyO Official Head Office',
   profilePic: '',
   personalQrLink: 'upi://pay?pa=8877490845@spicepay&pn=Vikas%20Kumar',
-  avatarFrame: 'fire',
+  avatarFrame: 'rainbow_vortex',
   privacySettings: { hidePhone: false, hidePayment: false, hideEmail: false },
+  friends: [],
+  friendRequestsSent: [],
+  friendRequestsReceived: [],
+  profileViewsCount: 0,
+  profileViewers: [],
   verificationStatus: 'approved',
   canShareReferral: true,
   registrationDate: '2025-01-01T10:00:00.000Z',
@@ -217,12 +458,35 @@ const defaultAdminUser: UserRecord = {
   },
 };
 
+function generateUsernameFromUser(users: UserRecord[], name: string, memberId: string): string {
+  const base = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_|_$/g, '')
+    .slice(0, 12) || 'member';
+  const suffix = memberId.toLowerCase().slice(-4);
+  let candidate = `${base}_${suffix}`;
+  let idx = 1;
+  while (users.some((u) => (u.username || '').toLowerCase() === candidate)) {
+    candidate = `${base}_${suffix}${idx++}`;
+  }
+  return candidate;
+}
+
 function readDb(): DatabaseSchema {
   try {
     if (!fs.existsSync(DATA_FILE)) {
       const initData: DatabaseSchema = {
         users: [defaultAdminUser],
         messages: [],
+        directMessages: [],
+        groups: [],
+        groupMessages: [],
+        socialPosts: [],
+        contactInquiries: [],
+        auditLogs: [],
         settings: defaultSettings,
       };
       fs.writeFileSync(DATA_FILE, JSON.stringify(initData, null, 2), 'utf-8');
@@ -230,30 +494,101 @@ function readDb(): DatabaseSchema {
     }
     const raw = fs.readFileSync(DATA_FILE, 'utf-8');
     const parsed = JSON.parse(raw);
-    if (!parsed.settings) parsed.settings = defaultSettings;
-    if (!parsed.users) parsed.users = [defaultAdminUser];
-    if (!parsed.messages) parsed.messages = [];
+    if (!parsed.settings) {
+      parsed.settings = defaultSettings;
+    } else {
+      if (!parsed.settings.leaderProfiles) {
+        parsed.settings.leaderProfiles = defaultSettings.leaderProfiles;
+      }
+      if (!Array.isArray(parsed.settings.homeSliderPhotos)) {
+        parsed.settings.homeSliderPhotos = [];
+      }
+    }
+    if (!Array.isArray(parsed.users)) parsed.users = [defaultAdminUser];
+    if (!Array.isArray(parsed.messages)) parsed.messages = [];
+    if (!Array.isArray(parsed.directMessages)) parsed.directMessages = [];
+    if (!Array.isArray(parsed.groups)) parsed.groups = [];
+    if (!Array.isArray(parsed.groupMessages)) parsed.groupMessages = [];
+    if (!Array.isArray(parsed.socialPosts)) parsed.socialPosts = [];
+    if (!Array.isArray(parsed.contactInquiries)) parsed.contactInquiries = [];
+    if (!Array.isArray(parsed.auditLogs)) parsed.auditLogs = [];
+
+    // Ensure every user has social defaults & username
+    let mutated = false;
+    parsed.users.forEach((u: UserRecord) => {
+      if (!u.username) {
+        u.username = generateUsernameFromUser(parsed.users, u.name, u.memberId);
+        mutated = true;
+      }
+      if (!Array.isArray(u.friends)) u.friends = [];
+      if (!Array.isArray(u.friendRequestsSent)) u.friendRequestsSent = [];
+      if (!Array.isArray(u.friendRequestsReceived)) u.friendRequestsReceived = [];
+      if (typeof u.profileViewsCount !== 'number') u.profileViewsCount = 0;
+      if (!Array.isArray(u.profileViewers)) u.profileViewers = [];
+    });
+    if (mutated) {
+      fs.writeFileSync(DATA_FILE, JSON.stringify(parsed, null, 2), 'utf-8');
+    }
     return parsed;
   } catch (err) {
     console.error('Error reading DB, using default schema:', err);
     return {
       users: [defaultAdminUser],
       messages: [],
+      directMessages: [],
+      groups: [],
+      groupMessages: [],
+      socialPosts: [],
+      contactInquiries: [],
+      auditLogs: [],
       settings: defaultSettings,
     };
   }
 }
 
+function appendAuditLog(
+  db: DatabaseSchema,
+  entry: Omit<AuditLogEntry, 'id' | 'timestamp'> & { id?: string; timestamp?: string }
+): AuditLogEntry {
+  if (!Array.isArray(db.auditLogs)) db.auditLogs = [];
+  const dev = entry.deviceInfo;
+  const deviceSummary =
+    entry.deviceSummary ||
+    (dev
+      ? `${dev.deviceName || dev.os || 'Device'} • ${dev.browser || 'Web'} • ${dev.deviceId || 'N/A'}`
+      : 'Web Browser');
+  const fullEntry: AuditLogEntry = {
+    id: entry.id || `audit-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    timestamp: entry.timestamp || new Date().toISOString(),
+    eventType: entry.eventType,
+    status: entry.status,
+    memberId: entry.memberId,
+    identifier: entry.identifier,
+    memberName: entry.memberName,
+    email: entry.email,
+    phone: entry.phone,
+    reason: entry.reason,
+    deviceInfo: dev,
+    deviceSummary,
+    source: entry.source || 'server',
+  };
+  db.auditLogs.unshift(fullEntry);
+  if (db.auditLogs.length > 1000) {
+    db.auditLogs = db.auditLogs.slice(0, 1000);
+  }
+  return fullEntry;
+}
+
 function writeDb(data: DatabaseSchema): void {
   try {
-    fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2), 'utf-8');
+    const tmpFile = `${DATA_FILE}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(data, null, 2), 'utf-8');
+    fs.renameSync(tmpFile, DATA_FILE);
   } catch (err) {
     console.error('Error writing DB:', err);
   }
 }
 
-// Helper to generate unique Member ID: EMO[PlanAmount][Initials][Counter]
-// E.g. EMO10RK01 (Rahul Kumar joining 10 rupees)
 function generateMemberId(users: UserRecord[], name: string, planAmount: number): string {
   const cleanName = name.trim().toUpperCase().replace(/[^A-Z]/g, '');
   const parts = name.trim().split(/\s+/);
@@ -269,11 +604,8 @@ function generateMemberId(users: UserRecord[], name: string, planAmount: number)
 
   const prefix = `EMO${planAmount}${initials}`;
   const existingMatches = users.filter((u) => u.memberId.startsWith(prefix));
-  const seq = String(existingMatches.length + 1).padStart(2, '0');
-  let candidate = `${prefix}${seq}`;
-  
-  // Guard against any collision
   let counter = existingMatches.length + 1;
+  let candidate = `${prefix}${String(counter).padStart(2, '0')}`;
   while (users.some((u) => u.memberId === candidate)) {
     counter++;
     candidate = `${prefix}${String(counter).padStart(2, '0')}`;
@@ -281,21 +613,100 @@ function generateMemberId(users: UserRecord[], name: string, planAmount: number)
   return candidate;
 }
 
+function sanitizeUser(u: UserRecord) {
+  const { password: _, securityAnswer: __, ...safeUser } = u;
+  return safeUser;
+}
+
+// Active WebSocket client registry
+interface ConnectedWsClient {
+  ws: WebSocket;
+  memberId: string;
+  sessionId: string;
+  deviceId: string;
+}
+
+const wsClients = new Set<ConnectedWsClient>();
+
+function sendToMemberSockets(
+  memberId: string,
+  payload: any,
+  excludeSessionId?: string
+) {
+  const targetId = memberId.trim().toUpperCase();
+  const data = JSON.stringify(payload);
+  wsClients.forEach((client) => {
+    if (
+      client.memberId.toUpperCase() === targetId &&
+      (!excludeSessionId || client.sessionId !== excludeSessionId) &&
+      client.ws.readyState === WebSocket.OPEN
+    ) {
+      try {
+        client.ws.send(data);
+      } catch (e) {
+        // ignore closed sockets
+      }
+    }
+  });
+}
+
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '25mb' }));
-  app.use(express.urlencoded({ extended: true, limit: '25mb' }));
+  const server = http.createServer(app);
+  const wss = new WebSocketServer({ server, path: '/ws' });
 
-  // --- API ROUTES ---
+  wss.on('connection', (ws) => {
+    let clientMeta: ConnectedWsClient | null = null;
 
-  // Public system settings
-  app.get('/api/settings', (req: Request, res: Response) => {
+    ws.on('message', (raw) => {
+      try {
+        const msg = JSON.parse(raw.toString());
+        if (msg.type === 'auth' && msg.memberId && msg.sessionId) {
+          const cleanId = String(msg.memberId).trim().toUpperCase();
+          const db = readDb();
+          const user = db.users.find((u) => u.memberId.toUpperCase() === cleanId);
+
+          if (user && user.activeSessionId && user.activeSessionId !== msg.sessionId) {
+            ws.send(
+              JSON.stringify({
+                type: 'force_logout',
+                reason: 'new_device_login',
+                message: FORCE_LOGOUT_WARNING,
+              })
+            );
+            return;
+          }
+
+          if (clientMeta) wsClients.delete(clientMeta);
+          clientMeta = {
+            ws,
+            memberId: cleanId,
+            sessionId: String(msg.sessionId),
+            deviceId: String(msg.deviceId || ''),
+          };
+          wsClients.add(clientMeta);
+          ws.send(JSON.stringify({ type: 'auth_ack', ok: true }));
+        }
+      } catch {
+        // ignore invalid frames
+      }
+    });
+
+    ws.on('close', () => {
+      if (clientMeta) wsClients.delete(clientMeta);
+    });
+  });
+
+  app.use(express.json({ limit: '30mb' }));
+  app.use(express.urlencoded({ extended: true, limit: '30mb' }));
+
+  // ==================== SETTINGS & ADMIN LOGIN ====================
+  app.get('/api/settings', (_req: Request, res: Response) => {
     const db = readDb();
-    const { adminPassword, ...safeSettings } = db.settings;
+    const { adminPassword: _, ...safeSettings } = db.settings;
     res.json({ success: true, settings: safeSettings });
   });
 
-  // Admin login - strictly verify password EMOADMIN
   app.post('/api/admin/login', (req: Request, res: Response) => {
     const { password } = req.body;
     const db = readDb();
@@ -309,25 +720,32 @@ async function startServer() {
     }
   });
 
-  // Check sponsor ID validity
+  // ==================== SPONSOR CHECK ====================
   app.get('/api/sponsor/check/:sponsorId', (req: Request, res: Response) => {
     const { sponsorId } = req.params;
     const db = readDb();
     const trimmed = sponsorId.trim().toUpperCase();
 
     if (trimmed === 'SYSTEM' || trimmed === 'EMO' || trimmed === 'EMOADMIN' || trimmed === 'EMO10ADMIN01') {
+      const admin = db.users.find((u) => u.memberId === 'EMO10ADMIN01');
       return res.json({
         success: true,
         sponsor: {
           memberId: 'EMO10ADMIN01',
-          name: 'EMO Official Head Office',
+          username: admin?.username || 'vikas_admin',
+          name: 'EmoneyO Official Head Office',
           status: 'approved',
           planName: 'Platform Official',
+          profilePic: admin?.profilePic || '',
         },
       });
     }
 
-    const found = db.users.find((u) => u.memberId.toUpperCase() === trimmed);
+    const found = db.users.find(
+      (u) =>
+        u.memberId.toUpperCase() === trimmed ||
+        (u.username && u.username.toUpperCase() === trimmed.replace(/^@/, ''))
+    );
     if (!found) {
       return res.status(404).json({
         success: false,
@@ -339,15 +757,18 @@ async function startServer() {
       success: true,
       sponsor: {
         memberId: found.memberId,
+        username: found.username,
         name: found.name,
         status: found.verificationStatus,
         planName: found.planName,
+        profilePic: found.profilePic || '',
+        avatarFrame: found.avatarFrame || 'royal_gold_wings',
         phone: found.privacySettings?.hidePhone ? '********' : found.phone,
       },
     });
   });
 
-  // Register user
+  // ==================== AUTH: REGISTER & SPONSOR-ASSISTED JOIN ====================
   app.post('/api/auth/register', (req: Request, res: Response) => {
     try {
       const {
@@ -365,13 +786,44 @@ async function startServer() {
         personalQrLink,
         avatarFrame,
         paymentScreenshot,
+        username,
       } = req.body;
 
+      const reqDevice = req.body.deviceInfo || {
+        deviceName: req.headers['user-agent']?.slice(0, 60) || 'Web Browser',
+        browser: req.headers['user-agent']?.includes('Chrome') ? 'Chrome' : 'Web',
+        os: 'Unknown OS',
+      };
+
       if (!name || !email || !phone || !password || !paymentAddress || !planId) {
+        const dbErr = readDb();
+        appendAuditLog(dbErr, {
+          eventType: 'registration',
+          status: 'incomplete',
+          memberName: name || undefined,
+          email: email || undefined,
+          phone: phone || undefined,
+          reason: 'आवश्यक फ़ील्ड अधूरे छोड़े गए (Missing required fields)',
+          deviceInfo: reqDevice,
+          source: 'server',
+        });
+        writeDb(dbErr);
         return res.status(400).json({ success: false, message: 'कृपया सभी आवश्यक फ़ील्ड भरें।' });
       }
 
       if (!paymentScreenshot) {
+        const dbErr = readDb();
+        appendAuditLog(dbErr, {
+          eventType: 'registration',
+          status: 'incomplete',
+          memberName: name,
+          email,
+          phone,
+          reason: 'पेमेंट स्क्रीनशॉट अपलोड नहीं किया गया',
+          deviceInfo: reqDevice,
+          source: 'server',
+        });
+        writeDb(dbErr);
         return res.status(400).json({
           success: false,
           message: 'पेमेंट स्क्रीनशॉट अपलोड करना अनिवार्य है। बिना स्क्रीनशॉट रजिस्ट्रेशन अधूरा है।',
@@ -379,30 +831,62 @@ async function startServer() {
       }
 
       const db = readDb();
-
-      // Check unique email & phone
       const normalizedEmail = email.trim().toLowerCase();
       const normalizedPhone = phone.trim();
 
-      const emailExists = db.users.some((u) => u.email.trim().toLowerCase() === normalizedEmail);
-      if (emailExists) {
+      if (db.users.some((u) => u.email.trim().toLowerCase() === normalizedEmail)) {
+        appendAuditLog(db, {
+          eventType: 'registration',
+          status: 'failed',
+          memberName: name.trim(),
+          email: normalizedEmail,
+          phone: normalizedPhone,
+          reason: 'डुप्लिकेट ईमेल: यह ईमेल पहले से रजिस्टर्ड है',
+          deviceInfo: reqDevice,
+          source: 'server',
+        });
+        writeDb(db);
         return res.status(400).json({
           success: false,
           message: 'यह ईमेल पहले से रजिस्टर्ड है। कृपया दूसरा ईमेल उपयोग करें या लॉगिन करें।',
         });
       }
 
-      const phoneExists = db.users.some((u) => u.phone.trim() === normalizedPhone);
-      if (phoneExists) {
+      if (db.users.some((u) => u.phone.trim() === normalizedPhone)) {
+        appendAuditLog(db, {
+          eventType: 'registration',
+          status: 'failed',
+          memberName: name.trim(),
+          email: normalizedEmail,
+          phone: normalizedPhone,
+          reason: 'डुप्लिकेट मोबाइल नंबर: यह नंबर पहले से रजिस्टर्ड है',
+          deviceInfo: reqDevice,
+          source: 'server',
+        });
+        writeDb(db);
         return res.status(400).json({
           success: false,
           message: 'यह मोबाइल नंबर पहले से रजिस्टर्ड है। कृपया दूसरा नंबर उपयोग करें या लॉगिन करें।',
         });
       }
 
-      // Check and find sponsor
+      let cleanUsername = '';
+      if (username && String(username).trim()) {
+        cleanUsername = String(username)
+          .trim()
+          .toLowerCase()
+          .replace(/^@/, '')
+          .replace(/[^a-z0-9_]/g, '');
+        if (cleanUsername.length < 3) {
+          return res.status(400).json({ success: false, message: 'यूजरनेम कम से कम 3 अक्षरों का होना चाहिए (केवल a-z, 0-9, _)' });
+        }
+        if (db.users.some((u) => (u.username || '').toLowerCase() === cleanUsername)) {
+          return res.status(400).json({ success: false, message: `यूजरनेम @${cleanUsername} पहले से किसी अन्य सदस्य द्वारा उपयोग में है।` });
+        }
+      }
+
       let resolvedSponsorId = 'EMO10ADMIN01';
-      let resolvedSponsorName = 'EMO Official Head Office';
+      let resolvedSponsorName = 'EmoneyO Official Head Office';
       if (sponsorId) {
         const trimmedSponsor = sponsorId.trim().toUpperCase();
         if (trimmedSponsor !== 'SYSTEM' && trimmedSponsor !== 'EMO' && trimmedSponsor !== 'EMOADMIN') {
@@ -414,16 +898,20 @@ async function startServer() {
         }
       }
 
-      // Find plan details
       const plan = db.settings.services.find((s) => s.id === planId) || db.settings.services[0];
       const memberId = generateMemberId(db.users, name, plan.price);
+      const assignedUsername = cleanUsername || generateUsernameFromUser(db.users, name, memberId);
+      const sessionId = `sess-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
       const newUser: UserRecord = {
         memberId,
+        username: assignedUsername,
         name: name.trim(),
         email: normalizedEmail,
         phone: normalizedPhone,
         password: password.trim(),
+        bio: `EmoneyO सदस्य • IOIS CHAT & HELP पर सक्रिय`,
+        coverTheme: 'from-blue-700 via-indigo-700 to-purple-800',
         paymentAddress: paymentAddress.trim(),
         accountHolderType: accountHolderType || 'self',
         planId: plan.id,
@@ -433,13 +921,21 @@ async function startServer() {
         sponsorName: resolvedSponsorName,
         profilePic: profilePic || '',
         personalQrLink: personalQrLink || '',
-        avatarFrame: avatarFrame || 'fire',
+        avatarFrame: avatarFrame || 'rainbow_vortex',
         privacySettings: {
           hidePhone: false,
           hidePayment: false,
           hideEmail: false,
           hideSponsor: false,
         },
+        activeSessionId: sessionId,
+        mustUpdatePassword: false,
+        registeredBySponsor: false,
+        friends: [],
+        friendRequestsSent: [],
+        friendRequestsReceived: [],
+        profileViewsCount: 0,
+        profileViewers: [],
         activeDevices: [
           req.body.deviceInfo || {
             deviceId: `dev-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
@@ -453,7 +949,7 @@ async function startServer() {
         ],
         paymentScreenshot,
         verificationStatus: 'pending',
-        canShareReferral: false, // strictly false until admin approves
+        canShareReferral: false,
         registrationDate: new Date().toISOString(),
         securityQuestion: securityQuestion || 'पसंदीदा शहर या स्कूल का नाम',
         securityAnswer: (securityAnswer || '').trim().toLowerCase(),
@@ -470,47 +966,186 @@ async function startServer() {
       };
 
       db.users.push(newUser);
-
-      // Create welcome notification in chat
       db.messages.push({
         id: `msg-${Date.now()}`,
         memberId: newUser.memberId,
         sender: 'admin',
-        text: `नमस्ते ${newUser.name}! EmoneyO (EARN MONEY ONLINE) में आपका स्वागत है। आपका मेंबर आईडी है: ${newUser.memberId}। आपका पेमेंट स्क्रीनशॉट एडमिन वेरिफिकेशन के लिए सबमिट हो गया है। एडमिन द्वारा वेरिफिकेशन के बाद आपका रेफरल लिंक एक्टिवेट हो जाएगा।`,
+        text: `नमस्ते ${newUser.name}! EmoneyO एवं IOIS CHAT & HELP में आपका स्वागत है। आपका मेंबर आईडी: ${newUser.memberId} (@${newUser.username}) है। एडमिन वेरिफिकेशन के बाद आपका रेफरल लिंक एक्टिवेट हो जाएगा। सुरक्षा चेतावनी: कभी भी अपना पासवर्ड, OTP या PIN किसी के साथ साझा न करें।`,
         timestamp: new Date().toISOString(),
         read: false,
       });
 
+      appendAuditLog(db, {
+        eventType: 'registration',
+        status: 'success',
+        memberId: newUser.memberId,
+        memberName: newUser.name,
+        email: newUser.email,
+        phone: newUser.phone,
+        reason: `नया रजिस्ट्रेशन (${newUser.planName}) सफलतापूर्वक सेव`,
+        deviceInfo: newUser.activeDevices?.[0],
+        source: 'server',
+      });
+
       writeDb(db);
+      writeSeparatedMemberVaults(newUser);
 
       res.json({
         success: true,
         message: 'रजिस्ट्रेशन सफलतापूर्वक पूरा हुआ!',
-        user: {
-          memberId: newUser.memberId,
-          name: newUser.name,
-          email: newUser.email,
-          phone: newUser.phone,
-          planName: newUser.planName,
-          planAmount: newUser.planAmount,
-          sponsorId: newUser.sponsorId,
-          sponsorName: newUser.sponsorName,
-          verificationStatus: newUser.verificationStatus,
-          canShareReferral: newUser.canShareReferral,
-          registrationDate: newUser.registrationDate,
-          avatarFrame: newUser.avatarFrame,
-          profilePic: newUser.profilePic,
-          activeDevices: newUser.activeDevices,
-          privacySettings: newUser.privacySettings,
-        },
+        sessionId,
+        user: sanitizeUser(newUser),
       });
     } catch (err: any) {
-      console.error('Registration error:', err);
       res.status(500).json({ success: false, message: 'रजिस्ट्रेशन में त्रुटि आई: ' + err.message });
     }
   });
 
-  // Login user (Multi-device support with device session sync)
+  // Logged-in Sponsor registers a new member under themselves WITHOUT switching their own session!
+  // New member gets mustUpdatePassword: true so on their first login they MUST change password, keeping sponsor locked out.
+  app.post('/api/sponsor/join-member', (req: Request, res: Response) => {
+    try {
+      const {
+        sponsorId,
+        sponsorMemberId,
+        name,
+        email,
+        phone,
+        tempPassword,
+        password,
+        paymentAddress,
+        accountHolderType,
+        planId,
+        securityQuestion,
+        securityAnswer,
+        profilePic,
+        avatarFrame,
+        paymentScreenshot,
+      } = req.body;
+
+      const resolvedSponsorInput = sponsorId || sponsorMemberId;
+      const resolvedTempPwd = tempPassword || password;
+
+      if (!resolvedSponsorInput || !name || !email || !phone || !resolvedTempPwd || !paymentAddress || !planId) {
+        return res.status(400).json({ success: false, message: 'कृपया सभी आवश्यक फ़ील्ड भरें।' });
+      }
+
+      const db = readDb();
+      const sponsorUser = db.users.find((u) => u.memberId.toUpperCase() === String(resolvedSponsorInput).trim().toUpperCase());
+      if (!sponsorUser) {
+        return res.status(404).json({ success: false, message: 'स्पॉन्सर आईडी अमान्य है।' });
+      }
+
+      const normalizedEmail = email.trim().toLowerCase();
+      const normalizedPhone = phone.trim();
+
+      if (db.users.some((u) => u.email.trim().toLowerCase() === normalizedEmail)) {
+        return res.status(400).json({ success: false, message: 'यह ईमेल पहले से रजिस्टर्ड है।' });
+      }
+      if (db.users.some((u) => u.phone.trim() === normalizedPhone)) {
+        return res.status(400).json({ success: false, message: 'यह मोबाइल नंबर पहले से रजिस्टर्ड है।' });
+      }
+
+      const plan = db.settings.services.find((s) => s.id === planId) || db.settings.services[0];
+      const memberId = generateMemberId(db.users, name, plan.price);
+      const assignedUsername = generateUsernameFromUser(db.users, name, memberId);
+
+      const newUser: UserRecord = {
+        memberId,
+        username: assignedUsername,
+        name: name.trim(),
+        email: normalizedEmail,
+        phone: normalizedPhone,
+        password: String(resolvedTempPwd).trim(),
+        bio: `EmoneyO सदस्य • स्पॉन्सर ${sponsorUser.memberId} द्वारा आमंत्रित`,
+        coverTheme: 'from-blue-700 via-indigo-700 to-purple-800',
+        paymentAddress: paymentAddress.trim(),
+        accountHolderType: accountHolderType || 'self',
+        planId: plan.id,
+        planName: plan.title,
+        planAmount: plan.price,
+        sponsorId: sponsorUser.memberId,
+        sponsorName: sponsorUser.name,
+        profilePic: profilePic || '',
+        avatarFrame: avatarFrame || 'rainbow_vortex',
+        privacySettings: { hidePhone: false, hidePayment: false, hideEmail: false, hideSponsor: false },
+        mustUpdatePassword: true,
+        registeredBySponsor: true,
+        friends: [sponsorUser.memberId],
+        friendRequestsSent: [],
+        friendRequestsReceived: [],
+        profileViewsCount: 0,
+        profileViewers: [],
+        activeDevices: [],
+        paymentScreenshot: paymentScreenshot || '',
+        verificationStatus: 'pending',
+        canShareReferral: false,
+        registrationDate: new Date().toISOString(),
+        securityQuestion: securityQuestion || 'पसंदीदा शहर या स्कूल का नाम',
+        securityAnswer: (securityAnswer || 'india').trim().toLowerCase(),
+        editHistory: [],
+        originalRegistration: {
+          name: name.trim(),
+          email: normalizedEmail,
+          phone: normalizedPhone,
+          paymentAddress: paymentAddress.trim(),
+          planId: plan.id,
+          sponsorId: sponsorUser.memberId,
+          date: new Date().toISOString(),
+        },
+      };
+
+      // Auto-connect sponsor & new member as friends on IOIS CHAT & HELP
+      if (!Array.isArray(sponsorUser.friends)) sponsorUser.friends = [];
+      if (!sponsorUser.friends.includes(memberId)) {
+        sponsorUser.friends.push(memberId);
+      }
+
+      db.users.push(newUser);
+      db.messages.push({
+        id: `msg-${Date.now()}`,
+        memberId: newUser.memberId,
+        sender: 'admin',
+        text: `नमस्ते ${newUser.name}! आपके स्पॉन्सर (${sponsorUser.memberId}) ने आपका अकाउंट बनाया है। सुरक्षा के लिए पहली बार लॉगिन करते ही अपना नया पासवर्ड ज़रूर बदलें ताकि कोई दूसरा (स्पॉन्सर भी नहीं) आपकी आईडी लॉगिन न कर सके!`,
+        timestamp: new Date().toISOString(),
+        read: false,
+      });
+
+      appendAuditLog(db, {
+        eventType: 'sponsor_join',
+        status: 'success',
+        memberId: newUser.memberId,
+        memberName: newUser.name,
+        email: newUser.email,
+        phone: newUser.phone,
+        reason: `स्पॉन्सर ${sponsorUser.memberId} द्वारा नया मेंबर जोड़ा गया`,
+        deviceInfo: req.body.deviceInfo,
+        source: 'server',
+      });
+
+      writeDb(db);
+      writeSeparatedMemberVaults(newUser);
+      writeSeparatedMemberVaults(sponsorUser);
+
+      res.json({
+        success: true,
+        message: 'नया मेंबर सफलतापूर्वक आपके स्पॉन्सर आईडी के नीचे जुड़ गया!',
+        member: {
+          memberId: newUser.memberId,
+          username: newUser.username,
+          name: newUser.name,
+          planName: newUser.planName,
+          planAmount: newUser.planAmount,
+          sponsorId: newUser.sponsorId,
+          mustUpdatePassword: true,
+        },
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: 'मेंबर जोड़ने में त्रुटि: ' + err.message });
+    }
+  });
+
+  // ==================== LOGIN WITH SINGLE-DEVICE FORCE-LOGOUT ====================
   app.post('/api/auth/login', (req: Request, res: Response) => {
     try {
       const { identifier, password, deviceInfo } = req.body;
@@ -519,24 +1154,48 @@ async function startServer() {
       }
 
       const db = readDb();
-      const cleanIdent = identifier.trim().toLowerCase();
+      const cleanIdent = identifier.trim().toLowerCase().replace(/^@/, '');
 
       const user = db.users.find(
         (u) =>
           u.memberId.toLowerCase() === cleanIdent ||
+          (u.username && u.username.toLowerCase() === cleanIdent) ||
           u.email.toLowerCase() === cleanIdent ||
           u.phone === identifier.trim()
       );
 
       if (!user) {
+        appendAuditLog(db, {
+          eventType: 'login',
+          status: 'failed',
+          identifier: identifier.trim(),
+          reason: 'यूजर सर्वर डेटा में मौजूद नहीं है (User not found)',
+          deviceInfo,
+          source: 'server',
+        });
+        writeDb(db);
         return res.status(404).json({ success: false, message: 'यूजर आईडी या पासवर्ड गलत है।' });
       }
 
       if (user.password !== password.trim()) {
+        appendAuditLog(db, {
+          eventType: 'login',
+          status: 'failed',
+          memberId: user.memberId,
+          memberName: user.name,
+          identifier: identifier.trim(),
+          reason: 'गलत पासवर्ड दर्ज किया गया',
+          deviceInfo,
+          source: 'server',
+        });
+        writeDb(db);
         return res.status(401).json({ success: false, message: 'पासवर्ड अमान्य है। कृपया पुनः प्रयास करें।' });
       }
 
-      // Multi-device sync: track active device session
+      // Generate authoritative single active sessionId
+      const newSessionId = `sess-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const previousSessionId = user.activeSessionId;
+
       const incomingDev: DeviceSession = deviceInfo || {
         deviceId: `dev-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
         deviceName: 'Mobile Web Browser',
@@ -544,35 +1203,129 @@ async function startServer() {
         browser: 'Chrome Mobile',
         os: 'Android / iOS',
         lastActive: new Date().toISOString(),
+        isCurrent: true,
       };
 
       if (!user.activeDevices) user.activeDevices = [];
+      user.activeDevices.forEach((d) => {
+        d.isCurrent = d.deviceId === incomingDev.deviceId;
+      });
       const devIndex = user.activeDevices.findIndex((d) => d.deviceId === incomingDev.deviceId);
       if (devIndex !== -1) {
         user.activeDevices[devIndex].lastActive = new Date().toISOString();
+        user.activeDevices[devIndex].isCurrent = true;
         if (incomingDev.deviceName) user.activeDevices[devIndex].deviceName = incomingDev.deviceName;
       } else {
-        user.activeDevices.unshift({ ...incomingDev, lastActive: new Date().toISOString() });
+        user.activeDevices.unshift({ ...incomingDev, lastActive: new Date().toISOString(), isCurrent: true });
         if (user.activeDevices.length > 8) {
           user.activeDevices = user.activeDevices.slice(0, 8);
         }
       }
 
-      writeDb(db);
+      user.activeSessionId = newSessionId;
 
-      // Return sanitized user object
-      const { password: _, securityAnswer: __, ...safeUser } = user;
+      appendAuditLog(db, {
+        eventType: 'login',
+        status: user.verificationStatus === 'rejected' ? 'rejected' : 'success',
+        memberId: user.memberId,
+        memberName: user.name,
+        identifier: identifier.trim(),
+        email: user.email,
+        phone: user.phone,
+        reason:
+          user.verificationStatus === 'rejected'
+            ? `अस्वीकृत सदस्य लॉगिन — कारण: ${user.rejectionReason || 'पेमेंट सत्यापन अस्वीकृत'}`
+            : 'सफल लॉगिन',
+        deviceInfo: incomingDev,
+        source: 'server',
+      });
+
+      writeDb(db);
+      writeSeparatedMemberVaults(user);
+
+      // Push instant WebSocket Force Logout notification to any OLD active device/session!
+      if (previousSessionId && previousSessionId !== newSessionId) {
+        sendToMemberSockets(
+          user.memberId,
+          {
+            type: 'force_logout',
+            reason: 'new_device_login',
+            newDeviceName: incomingDev.deviceName,
+            timestamp: new Date().toISOString(),
+            message: FORCE_LOGOUT_WARNING,
+          },
+          newSessionId
+        );
+      }
+
       res.json({
         success: true,
         message: 'लॉगिन सफल रहा!',
-        user: safeUser,
+        sessionId: newSessionId,
+        user: sanitizeUser(user),
       });
     } catch (err: any) {
       res.status(500).json({ success: false, message: 'लॉगिन में त्रुटि: ' + err.message });
     }
   });
 
-  // Multi-device session revocation endpoint
+  // Authoritative Session Validation Polling Backup
+  app.post('/api/auth/session/validate', (req: Request, res: Response) => {
+    const { memberId, sessionId } = req.body;
+    if (!memberId) return res.status(400).json({ valid: false });
+    const db = readDb();
+    const user = db.users.find((u) => u.memberId.toUpperCase() === String(memberId).trim().toUpperCase());
+    if (!user) return res.json({ valid: false, reason: 'not_found' });
+
+    if (user.activeSessionId && sessionId && user.activeSessionId !== sessionId) {
+      return res.json({
+        valid: false,
+        reason: 'new_device_login',
+        message: FORCE_LOGOUT_WARNING,
+      });
+    }
+
+    res.json({ valid: true, user: sanitizeUser(user) });
+  });
+
+  // Mandatory First-Login Password Update (for Sponsor-Joined Members)
+  app.post('/api/auth/force-update-password', (req: Request, res: Response) => {
+    try {
+      const { memberId, newPassword, securityAnswer } = req.body;
+      if (!memberId || !newPassword || String(newPassword).trim().length < 6) {
+        return res.status(400).json({ success: false, message: 'नया पासवर्ड कम से कम 6 अक्षरों का होना चाहिए।' });
+      }
+      const db = readDb();
+      const user = db.users.find((u) => u.memberId.toUpperCase() === String(memberId).trim().toUpperCase());
+      if (!user) return res.status(404).json({ success: false, message: 'यूजर नहीं मिला।' });
+
+      user.password = String(newPassword).trim();
+      if (securityAnswer && String(securityAnswer).trim()) {
+        user.securityAnswer = String(securityAnswer).trim().toLowerCase();
+      }
+      user.mustUpdatePassword = false;
+      const rotatedSessionId = `sess-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      user.activeSessionId = rotatedSessionId;
+      user.editHistory = user.editHistory || [];
+      user.editHistory.push({
+        timestamp: new Date().toISOString(),
+        field: 'password',
+        oldValue: 'Temp Sponsor Password',
+        newValue: 'Private Member Password Updated',
+      });
+      writeDb(db);
+
+      res.json({
+        success: true,
+        message: 'आपका निजी पासवर्ड सफलतापूर्वक सुरक्षित सेट हो गया! अब केवल आप ही अपनी आईडी खोल सकते हैं।',
+        sessionId: rotatedSessionId,
+        user: sanitizeUser(user),
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message });
+    }
+  });
+
   app.post('/api/user/devices/revoke', (req: Request, res: Response) => {
     try {
       const { memberId, deviceId, revokeAllOthers } = req.body;
@@ -587,10 +1340,23 @@ async function startServer() {
         user.activeDevices = (user.activeDevices || []).filter((d) => d.deviceId !== deviceId);
       }
 
+      const newSessionId = `sess-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const prevSession = user.activeSessionId;
+      user.activeSessionId = newSessionId;
       writeDb(db);
+
+      if (prevSession) {
+        sendToMemberSockets(user.memberId, {
+          type: 'force_logout',
+          reason: 'revoked_by_owner',
+          message: FORCE_LOGOUT_WARNING,
+        });
+      }
+
       res.json({
         success: true,
         message: 'डिवाइस सेशन सफलतापूर्वक समाप्त किया गया।',
+        sessionId: newSessionId,
         activeDevices: user.activeDevices,
       });
     } catch (err: any) {
@@ -598,72 +1364,153 @@ async function startServer() {
     }
   });
 
-  // Forgot password & ID recovery
-  app.post('/api/auth/recover', (req: Request, res: Response) => {
+  // ==================== ID & PASSWORD RECOVERY ====================
+  app.post('/api/auth/recover-id', (req: Request, res: Response) => {
     try {
-      const { identifier, securityAnswer } = req.body;
-      if (!identifier || !securityAnswer) {
-        return res.status(400).json({ success: false, message: 'कृपया ईमेल/मोबाइल और सुरक्षा उत्तर दर्ज करें।' });
+      const { phone, email, securityAnswer } = req.body;
+      if (!phone || !email || !securityAnswer) {
+        return res.status(400).json({ success: false, message: 'कृपया रजिस्टर्ड मोबाइल नंबर, ईमेल और सुरक्षा उत्तर दर्ज करें।' });
       }
-
       const db = readDb();
-      const cleanIdent = identifier.trim().toLowerCase();
-      const cleanAnswer = securityAnswer.trim().toLowerCase();
-
       const user = db.users.find(
-        (u) =>
-          u.email.toLowerCase() === cleanIdent ||
-          u.phone === identifier.trim() ||
-          u.memberId.toLowerCase() === cleanIdent
+        (u) => u.phone.trim() === phone.trim() && u.email.trim().toLowerCase() === email.trim().toLowerCase()
       );
-
       if (!user) {
-        return res.status(404).json({
-          success: false,
-          message: 'इस जानकारी से कोई अकाउंट नहीं मिला।',
-        });
+        return res.status(404).json({ success: false, message: 'इस मोबाइल नंबर और ईमेल से कोई पंजीकृत सदस्य नहीं मिला।' });
       }
-
-      if (!user.securityAnswer || user.securityAnswer.toLowerCase() !== cleanAnswer) {
-        return res.status(400).json({
-          success: false,
-          message: 'सुरक्षा उत्तर मेल नहीं खाया। कृपया सही उत्तर दर्ज करें।',
-        });
+      if ((user.securityAnswer || 'delhi').trim().toLowerCase() !== securityAnswer.trim().toLowerCase()) {
+        return res.status(400).json({ success: false, message: 'सुरक्षा प्रश्न का उत्तर मेल नहीं खाया।' });
       }
-
       res.json({
         success: true,
-        message: 'अकाउंट सत्यापन सफल!',
-        recoveredInfo: {
-          memberId: user.memberId,
-          name: user.name,
-          email: user.email,
-          password: user.password,
-        },
+        message: 'मेंबर आईडी सफलतापूर्वक मिल गई!',
+        memberId: user.memberId,
+        username: user.username,
+        name: user.name,
+        email: user.email,
+        phone: user.phone,
+        joiningDate: user.registrationDate,
       });
     } catch (err: any) {
-      res.status(500).json({ success: false, message: 'रिकवरी में त्रुटि: ' + err.message });
+      res.status(500).json({ success: false, message: 'आईडी रिकवरी में त्रुटि: ' + err.message });
     }
   });
 
-  // Get user profile (multi-device sync)
+  app.post('/api/auth/reset-password', (req: Request, res: Response) => {
+    try {
+      const { mode, identifier, securityAnswer, phone, email, joiningDate, newPassword } = req.body;
+      if (!newPassword || newPassword.trim().length < 6) {
+        return res.status(400).json({ success: false, message: 'नया पासवर्ड कम से कम 6 अक्षरों का होना चाहिए।' });
+      }
+      const db = readDb();
+
+      if (mode === 'joining_date') {
+        if (!phone || !email || !joiningDate) {
+          return res.status(400).json({ success: false, message: 'कृपया मोबाइल नंबर, ईमेल और जॉइनिंग तारीख दर्ज करें।' });
+        }
+        const user = db.users.find(
+          (u) => u.phone.trim() === phone.trim() && u.email.trim().toLowerCase() === email.trim().toLowerCase()
+        );
+        if (!user) return res.status(404).json({ success: false, message: 'कोई अकाउंट नहीं मिला।' });
+
+        const userDateStr = (user.registrationDate || '').slice(0, 10);
+        const inputDateStr = joiningDate.trim().replace(/\//g, '-');
+        let matched = userDateStr === inputDateStr;
+        if (!matched) {
+          const parts = inputDateStr.split('-');
+          if (parts.length === 3) {
+            matched = `${parts[2]}-${parts[1].padStart(2, '0')}-${parts[0].padStart(2, '0')}` === userDateStr;
+          }
+        }
+        if (!matched) return res.status(400).json({ success: false, message: 'जॉइनिंग तारीख मेल नहीं खाई।' });
+
+        user.password = newPassword.trim();
+        user.mustUpdatePassword = false;
+        user.activeSessionId = `sess-${Date.now()}`;
+        writeDb(db);
+        return res.json({ success: true, message: 'नया पासवर्ड सफलतापूर्वक सेट हो गया है!', memberId: user.memberId });
+      } else {
+        if (!identifier || !securityAnswer) {
+          return res.status(400).json({ success: false, message: 'कृपया यूजर आईडी और सुरक्षा उत्तर दर्ज करें।' });
+        }
+        const cleanIdent = identifier.trim().toLowerCase().replace(/^@/, '');
+        const user = db.users.find(
+          (u) =>
+            u.memberId.toLowerCase() === cleanIdent ||
+            (u.username && u.username.toLowerCase() === cleanIdent) ||
+            u.email.toLowerCase() === cleanIdent ||
+            u.phone.trim() === identifier.trim()
+        );
+        if (!user) return res.status(404).json({ success: false, message: 'कोई अकाउंट नहीं मिला।' });
+
+        if ((user.securityAnswer || 'delhi').trim().toLowerCase() !== securityAnswer.trim().toLowerCase()) {
+          return res.status(400).json({ success: false, message: 'सुरक्षा उत्तर मेल नहीं खाया।' });
+        }
+        user.password = newPassword.trim();
+        user.mustUpdatePassword = false;
+        user.activeSessionId = `sess-${Date.now()}`;
+        writeDb(db);
+        return res.json({ success: true, message: 'आपका नया पासवर्ड सेट हो गया है!', memberId: user.memberId });
+      }
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: 'पासवर्ड रीसेट में त्रुटि: ' + err.message });
+    }
+  });
+
+  // ==================== USER PROFILE & USERNAME ====================
   app.get('/api/user/profile/:memberId', (req: Request, res: Response) => {
     const { memberId } = req.params;
     const db = readDb();
     const user = db.users.find((u) => u.memberId.toUpperCase() === memberId.trim().toUpperCase());
-    if (!user) {
-      return res.status(404).json({ success: false, message: 'यूजर नहीं मिला।' });
-    }
-    const { password: _, securityAnswer: __, ...safeUser } = user;
-    res.json({ success: true, user: safeUser });
+    if (!user) return res.status(404).json({ success: false, message: 'यूजर नहीं मिला।' });
+    res.json({ success: true, user: sanitizeUser(user) });
   });
 
-  // Edit user profile (strictly keep memberId and sponsorId immutable)
+  app.post('/api/user/username', (req: Request, res: Response) => {
+    try {
+      const { memberId, username } = req.body;
+      if (!memberId || !username) {
+        return res.status(400).json({ success: false, message: 'यूजरनेम आवश्यक है।' });
+      }
+      const clean = String(username).trim().toLowerCase().replace(/^@/, '').replace(/[^a-z0-9_]/g, '');
+      if (clean.length < 3 || clean.length > 24) {
+        return res.status(400).json({ success: false, message: 'यूजरनेम 3 से 24 अक्षरों का (केवल a-z, 0-9, _) होना चाहिए।' });
+      }
+      const db = readDb();
+      const idx = db.users.findIndex((u) => u.memberId.toUpperCase() === memberId.trim().toUpperCase());
+      if (idx === -1) return res.status(404).json({ success: false, message: 'यूजर नहीं मिला।' });
+
+      const taken = db.users.some(
+        (u) => u.memberId.toUpperCase() !== memberId.trim().toUpperCase() && (u.username || '').toLowerCase() === clean
+      );
+      if (taken) {
+        return res.status(400).json({ success: false, message: `@${clean} पहले से उपयोग में है। कृपया कोई अन्य यूजरनेम चुनें।` });
+      }
+
+      const oldU = db.users[idx].username;
+      db.users[idx].username = clean;
+      db.users[idx].editHistory = db.users[idx].editHistory || [];
+      db.users[idx].editHistory.push({
+        timestamp: new Date().toISOString(),
+        field: 'username',
+        oldValue: oldU,
+        newValue: clean,
+      });
+      writeDb(db);
+      res.json({ success: true, message: `यूजरनेम @${clean} सफलतापूर्वक सेट हो गया!`, user: sanitizeUser(db.users[idx]) });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message });
+    }
+  });
+
   app.put('/api/user/profile/:memberId', (req: Request, res: Response) => {
     try {
       const { memberId } = req.params;
       const {
         name,
+        username,
+        bio,
+        coverTheme,
         email,
         phone,
         paymentAddress,
@@ -682,22 +1529,37 @@ async function startServer() {
 
       const user = db.users[userIndex];
       const editHistory = user.editHistory || [];
-
-      // Audit changes
       const recordEdit = (field: string, oldVal: any, newVal: any) => {
         if (newVal !== undefined && newVal !== oldVal) {
-          editHistory.push({
-            timestamp: new Date().toISOString(),
-            field,
-            oldValue: oldVal,
-            newValue: newVal,
-          });
+          editHistory.push({ timestamp: new Date().toISOString(), field, oldValue: oldVal, newValue: newVal });
         }
       };
+
+      if (username !== undefined) {
+        const cleanU = String(username).trim().toLowerCase().replace(/^@/, '').replace(/[^a-z0-9_]/g, '');
+        if (cleanU.length >= 3) {
+          const exists = db.users.some(
+            (u) => u.memberId !== user.memberId && (u.username || '').toLowerCase() === cleanU
+          );
+          if (exists) {
+            return res.status(400).json({ success: false, message: `@${cleanU} पहले से किसी अन्य सदस्य के पास है।` });
+          }
+          if (cleanU !== user.username) {
+            recordEdit('username', user.username, cleanU);
+            user.username = cleanU;
+          }
+        }
+      }
 
       if (name && name.trim() !== user.name) {
         recordEdit('name', user.name, name.trim());
         user.name = name.trim();
+      }
+      if (bio !== undefined && bio !== user.bio) {
+        user.bio = String(bio).trim();
+      }
+      if (coverTheme) {
+        user.coverTheme = coverTheme;
       }
       if (email && email.trim().toLowerCase() !== user.email) {
         recordEdit('email', user.email, email.trim().toLowerCase());
@@ -729,34 +1591,30 @@ async function startServer() {
       if (password && password.trim() && password.trim() !== user.password) {
         recordEdit('password', '***', 'Updated Password');
         user.password = password.trim();
+        user.mustUpdatePassword = false;
       }
 
       user.editHistory = editHistory;
       db.users[userIndex] = user;
       writeDb(db);
 
-      const { password: _, securityAnswer: __, ...safeUser } = user;
-      res.json({
-        success: true,
-        message: 'प्रोफ़ाइल सफलतापूर्वक अपडेट हो गई!',
-        user: safeUser,
-      });
+      res.json({ success: true, message: 'प्रोफ़ाइल सफलतापूर्वक अपडेट हो गई!', user: sanitizeUser(user) });
     } catch (err: any) {
       res.status(500).json({ success: false, message: 'प्रोफ़ाइल अपडेट त्रुटि: ' + err.message });
     }
   });
 
-  // Get user's referral team (masked privacy: only User ID, Name, Joining Date, Plan Name, Status)
+  // ==================== REFERRALS ====================
   app.get('/api/user/referrals/:memberId', (req: Request, res: Response) => {
     const { memberId } = req.params;
     const db = readDb();
     const cleanId = memberId.trim().toUpperCase();
 
-    // Direct referrals (Level 1)
     const directTeam = db.users
       .filter((u) => u.sponsorId.toUpperCase() === cleanId)
       .map((u) => ({
         memberId: u.memberId,
+        username: u.username,
         name: u.name,
         planName: u.planName,
         planAmount: u.planAmount,
@@ -765,12 +1623,12 @@ async function startServer() {
         level: 1,
       }));
 
-    // Level 2 referrals (downline of direct team)
     const directIds = directTeam.map((t) => t.memberId.toUpperCase());
     const level2Team = db.users
       .filter((u) => directIds.includes(u.sponsorId.toUpperCase()))
       .map((u) => ({
         memberId: u.memberId,
+        username: u.username,
         name: u.name,
         planName: u.planName,
         planAmount: u.planAmount,
@@ -779,12 +1637,12 @@ async function startServer() {
         level: 2,
       }));
 
-    // Level 3 referrals
     const level2Ids = level2Team.map((t) => t.memberId.toUpperCase());
     const level3Team = db.users
       .filter((u) => level2Ids.includes(u.sponsorId.toUpperCase()))
       .map((u) => ({
         memberId: u.memberId,
+        username: u.username,
         name: u.name,
         planName: u.planName,
         planAmount: u.planAmount,
@@ -793,21 +1651,17 @@ async function startServer() {
         level: 3,
       }));
 
-    // Calculate approximate earnings based on approved users
     let calculatedEarnings = 0;
     const currentUser = db.users.find((u) => u.memberId.toUpperCase() === cleanId);
     const isFastPlan = currentUser?.planId.startsWith('fast_');
 
     if (!isFastPlan) {
-      // Normal plan: direct downlines
-      const approvedDirects = directTeam.filter((d) => d.status === 'approved');
-      approvedDirects.forEach((d) => {
+      directTeam.filter((d) => d.status === 'approved').forEach((d) => {
         if (d.planAmount === 10) calculatedEarnings += 3;
         else if (d.planAmount === 50) calculatedEarnings += 20;
         else if (d.planAmount === 100) calculatedEarnings += 55;
       });
     } else {
-      // Fast plan: 3 levels
       directTeam.filter((d) => d.status === 'approved').forEach((d) => {
         if (d.planAmount === 100) calculatedEarnings += 30;
         else if (d.planAmount === 500) calculatedEarnings += 150;
@@ -841,40 +1695,721 @@ async function startServer() {
     });
   });
 
-  // Admin: Get all users with filters and newest on top
-  app.get('/api/admin/users', (req: Request, res: Response) => {
+  // ==================== IOIS CHAT & HELP: SOCIAL SEARCH, PROFILES & FRIENDS ====================
+  app.get('/api/social/search', (req: Request, res: Response) => {
+    const q = String(req.query.q || '').trim().toLowerCase().replace(/^@/, '');
+    const currentId = String(req.query.currentMemberId || '').trim().toUpperCase();
     const db = readDb();
-    // Sort by registrationDate descending (newest on top)
+
+    const matches = db.users
+      .filter((u) => {
+        if (!q) return u.memberId.toUpperCase() !== currentId;
+        return (
+          u.memberId.toLowerCase().includes(q) ||
+          (u.username && u.username.toLowerCase().includes(q)) ||
+          u.name.toLowerCase().includes(q) ||
+          u.sponsorId.toLowerCase().includes(q)
+        );
+      })
+      .slice(0, 30)
+      .map((u) => ({
+        memberId: u.memberId,
+        username: u.username,
+        name: u.name,
+        profilePic: u.profilePic || '',
+        avatarFrame: u.avatarFrame || 'rainbow_vortex',
+        planName: u.planName,
+        verificationStatus: u.verificationStatus,
+        bio: u.bio || '',
+        sponsorId: u.privacySettings?.hideSponsor ? 'PROTECTED' : u.sponsorId,
+        profileViewsCount: u.profileViewsCount || 0,
+        friendsCount: (u.friends || []).length,
+      }));
+
+    res.json({ success: true, users: matches });
+  });
+
+  app.get('/api/social/profile/:identifier', (req: Request, res: Response) => {
+    const rawIdent = decodeURIComponent(req.params.identifier).trim().toLowerCase().replace(/^@/, '');
+    const viewerId = String(req.query.viewerId || '').trim().toUpperCase();
+    const db = readDb();
+
+    const target = db.users.find(
+      (u) => u.memberId.toLowerCase() === rawIdent || (u.username && u.username.toLowerCase() === rawIdent)
+    );
+    if (!target) {
+      return res.status(404).json({ success: false, message: 'इस यूजरनेम या मेंबर आईडी से कोई प्रोफ़ाइल नहीं मिली।' });
+    }
+
+    // Track profile view when someone else visits
+    if (viewerId && viewerId !== target.memberId.toUpperCase()) {
+      const viewer = db.users.find((u) => u.memberId.toUpperCase() === viewerId);
+      target.profileViewsCount = (target.profileViewsCount || 0) + 1;
+      if (!Array.isArray(target.profileViewers)) target.profileViewers = [];
+      if (viewer) {
+        // Put latest visit on top
+        target.profileViewers.unshift({
+          viewerId: viewer.memberId,
+          viewerName: viewer.name,
+          viewerUsername: viewer.username,
+          viewerPic: viewer.profilePic,
+          viewerFrame: viewer.avatarFrame || 'rainbow_vortex',
+          timestamp: new Date().toISOString(),
+        });
+        if (target.profileViewers.length > 50) {
+          target.profileViewers = target.profileViewers.slice(0, 50);
+        }
+      }
+      writeDb(db);
+    }
+
+    const isSelf = viewerId === target.memberId.toUpperCase();
+    const viewerUser = viewerId ? db.users.find((u) => u.memberId.toUpperCase() === viewerId) : null;
+    let friendStatus: 'self' | 'friend' | 'request_sent' | 'request_received' | 'none' = 'none';
+    if (isSelf) {
+      friendStatus = 'self';
+    } else if (viewerUser) {
+      if ((viewerUser.friends || []).includes(target.memberId)) friendStatus = 'friend';
+      else if ((viewerUser.friendRequestsSent || []).includes(target.memberId)) friendStatus = 'request_sent';
+      else if ((viewerUser.friendRequestsReceived || []).includes(target.memberId)) friendStatus = 'request_received';
+    }
+
+    const posts = db.socialPosts
+      .filter((p) => p.authorId.toUpperCase() === target.memberId.toUpperCase())
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+    const friendUsers = (target.friends || [])
+      .map((fId) => db.users.find((u) => u.memberId === fId))
+      .filter(Boolean)
+      .map((f) => ({
+        memberId: f!.memberId,
+        username: f!.username,
+        name: f!.name,
+        profilePic: f!.profilePic || '',
+        avatarFrame: f!.avatarFrame || 'rainbow_vortex',
+      }));
+
+    res.json({
+      success: true,
+      profile: {
+        memberId: target.memberId,
+        username: target.username,
+        name: target.name,
+        bio: target.bio || '',
+        coverTheme: target.coverTheme || 'from-blue-700 via-indigo-700 to-purple-800',
+        profilePic: target.profilePic || '',
+        avatarFrame: target.avatarFrame || 'rainbow_vortex',
+        planName: target.planName,
+        verificationStatus: target.verificationStatus,
+        registrationDate: target.registrationDate,
+        sponsorId: isSelf || !target.privacySettings?.hideSponsor ? target.sponsorId : 'PROTECTED',
+        sponsorName: isSelf || !target.privacySettings?.hideSponsor ? target.sponsorName : 'Protected Sponsor',
+        email: isSelf || !target.privacySettings?.hideEmail ? target.email : 'प्राइवेसी से सुरक्षित',
+        phone: isSelf || !target.privacySettings?.hidePhone ? target.phone : 'प्राइवेसी से सुरक्षित',
+        profileViewsCount: target.profileViewsCount || 0,
+        profileViewers: isSelf ? target.profileViewers || [] : [],
+        friendsCount: friendUsers.length,
+        friends: friendUsers,
+      },
+      friendStatus,
+      posts,
+    });
+  });
+
+  app.post('/api/social/friend-request', (req: Request, res: Response) => {
+    try {
+      const { fromMemberId, toMemberId } = req.body;
+      const db = readDb();
+      const fromUser = db.users.find((u) => u.memberId.toUpperCase() === String(fromMemberId).toUpperCase());
+      const toUser = db.users.find((u) => u.memberId.toUpperCase() === String(toMemberId).toUpperCase());
+      if (!fromUser || !toUser) return res.status(404).json({ success: false, message: 'सदस्य नहीं मिला।' });
+      if (fromUser.memberId === toUser.memberId) return res.status(400).json({ success: false, message: 'स्वयं को फ्रेंड रिक्वेस्ट नहीं भेज सकते।' });
+
+      fromUser.friends = fromUser.friends || [];
+      toUser.friends = toUser.friends || [];
+      fromUser.friendRequestsSent = fromUser.friendRequestsSent || [];
+      toUser.friendRequestsReceived = toUser.friendRequestsReceived || [];
+
+      if (fromUser.friends.includes(toUser.memberId)) {
+        return res.json({ success: true, message: 'आप पहले से ही मित्र हैं।' });
+      }
+      if (!fromUser.friendRequestsSent.includes(toUser.memberId)) {
+        fromUser.friendRequestsSent.push(toUser.memberId);
+      }
+      if (!toUser.friendRequestsReceived.includes(fromUser.memberId)) {
+        toUser.friendRequestsReceived.push(fromUser.memberId);
+      }
+      writeDb(db);
+
+      sendToMemberSockets(toUser.memberId, {
+        type: 'friend_event',
+        action: 'request_received',
+        fromMemberId: fromUser.memberId,
+        fromName: fromUser.name,
+      });
+
+      res.json({ success: true, message: 'फ्रेंड रिक्वेस्ट भेज दी गई!' });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message });
+    }
+  });
+
+  app.post('/api/social/friend-respond', (req: Request, res: Response) => {
+    try {
+      const { memberId, requesterId, action } = req.body; // action: 'accept' | 'reject' | 'cancel'
+      const db = readDb();
+      const user = db.users.find((u) => u.memberId.toUpperCase() === String(memberId).toUpperCase());
+      const other = db.users.find((u) => u.memberId.toUpperCase() === String(requesterId).toUpperCase());
+      if (!user || !other) return res.status(404).json({ success: false, message: 'सदस्य नहीं मिला।' });
+
+      user.friends = user.friends || [];
+      other.friends = other.friends || [];
+      user.friendRequestsReceived = (user.friendRequestsReceived || []).filter((id) => id !== other.memberId);
+      user.friendRequestsSent = (user.friendRequestsSent || []).filter((id) => id !== other.memberId);
+      other.friendRequestsSent = (other.friendRequestsSent || []).filter((id) => id !== user.memberId);
+      other.friendRequestsReceived = (other.friendRequestsReceived || []).filter((id) => id !== user.memberId);
+
+      if (action === 'accept') {
+        if (!user.friends.includes(other.memberId)) user.friends.push(other.memberId);
+        if (!other.friends.includes(user.memberId)) other.friends.push(user.memberId);
+        sendToMemberSockets(other.memberId, {
+          type: 'friend_event',
+          action: 'request_accepted',
+          fromMemberId: user.memberId,
+          fromName: user.name,
+        });
+      }
+
+      writeDb(db);
+      res.json({
+        success: true,
+        message: action === 'accept' ? 'फ्रेंड रिक्वेस्ट स्वीकार की गई!' : 'अनुरोध हटाया गया।',
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message });
+    }
+  });
+
+  app.post('/api/social/friend-remove', (req: Request, res: Response) => {
+    try {
+      const { memberId, friendId } = req.body;
+      const db = readDb();
+      const user = db.users.find((u) => u.memberId.toUpperCase() === String(memberId).toUpperCase());
+      const friend = db.users.find((u) => u.memberId.toUpperCase() === String(friendId).toUpperCase());
+      if (!user || !friend) return res.status(404).json({ success: false, message: 'सदस्य नहीं मिला।' });
+
+      user.friends = (user.friends || []).filter((id) => id !== friend.memberId);
+      friend.friends = (friend.friends || []).filter((id) => id !== user.memberId);
+      writeDb(db);
+      res.json({ success: true, message: 'फ्रेंड लिस्ट से हटाया गया।' });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message });
+    }
+  });
+
+  app.get('/api/social/friends/:memberId', (req: Request, res: Response) => {
+    const db = readDb();
+    const user = db.users.find((u) => u.memberId.toUpperCase() === req.params.memberId.trim().toUpperCase());
+    if (!user) return res.status(404).json({ success: false, message: 'यूजर नहीं मिला।' });
+
+    const mapCompact = (ids: string[] = []) =>
+      ids
+        .map((id) => db.users.find((u) => u.memberId === id))
+        .filter(Boolean)
+        .map((u) => ({
+          memberId: u!.memberId,
+          username: u!.username,
+          name: u!.name,
+          profilePic: u!.profilePic || '',
+          avatarFrame: u!.avatarFrame || 'rainbow_vortex',
+          planName: u!.planName,
+          verificationStatus: u!.verificationStatus,
+        }));
+
+    res.json({
+      success: true,
+      friends: mapCompact(user.friends),
+      incomingRequests: mapCompact(user.friendRequestsReceived),
+      outgoingRequests: mapCompact(user.friendRequestsSent),
+    });
+  });
+
+  // ==================== IOIS CHAT & HELP: POSTS & LIKES ====================
+  app.get('/api/social/posts', (req: Request, res: Response) => {
+    const db = readDb();
+    const authorId = req.query.authorId ? String(req.query.authorId).trim().toUpperCase() : '';
+    let list = [...db.socialPosts];
+    if (authorId) {
+      list = list.filter((p) => p.authorId.toUpperCase() === authorId);
+    }
+    list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    // Sync latest author profile photo/frame/username
+    const enriched = list.map((p) => {
+      const author = db.users.find((u) => u.memberId === p.authorId);
+      return author
+        ? {
+            ...p,
+            authorName: author.name,
+            authorUsername: author.username,
+            authorPic: author.profilePic || '',
+            authorFrame: author.avatarFrame || 'rainbow_vortex',
+          }
+        : p;
+    });
+    res.json({ success: true, posts: enriched });
+  });
+
+  app.post('/api/social/posts', (req: Request, res: Response) => {
+    try {
+      const { authorId, text, imageUrl, videoUrl, linkUrl } = req.body;
+      if (!authorId || (!text && !imageUrl && !videoUrl && !linkUrl)) {
+        return res.status(400).json({ success: false, message: 'पोस्ट लिखें या फोटो/वीडियो चुनें।' });
+      }
+      const db = readDb();
+      const author = db.users.find((u) => u.memberId.toUpperCase() === String(authorId).toUpperCase());
+      if (!author) return res.status(404).json({ success: false, message: 'लेखक नहीं मिला।' });
+
+      const newPost: SocialPost = {
+        id: `post-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        authorId: author.memberId,
+        authorName: author.name,
+        authorUsername: author.username,
+        authorPic: author.profilePic || '',
+        authorFrame: author.avatarFrame || 'rainbow_vortex',
+        text: (text || '').trim(),
+        imageUrl: imageUrl || undefined,
+        videoUrl: videoUrl || undefined,
+        linkUrl: linkUrl || undefined,
+        likes: [],
+        createdAt: new Date().toISOString(),
+      };
+      db.socialPosts.unshift(newPost);
+      writeDb(db);
+      res.json({ success: true, post: newPost });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message });
+    }
+  });
+
+  app.post('/api/social/posts/:postId/like', (req: Request, res: Response) => {
+    try {
+      const { memberId } = req.body;
+      const db = readDb();
+      const post = db.socialPosts.find((p) => p.id === req.params.postId);
+      if (!post) return res.status(404).json({ success: false, message: 'पोस्ट नहीं मिली।' });
+
+      const cleanId = String(memberId).trim().toUpperCase();
+      if (post.likes.includes(cleanId)) {
+        post.likes = post.likes.filter((id) => id !== cleanId);
+      } else {
+        post.likes.push(cleanId);
+      }
+      writeDb(db);
+      res.json({ success: true, likes: post.likes });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message });
+    }
+  });
+
+  // ==================== IOIS CHAT & HELP: 1-ON-1 DIRECT MESSAGES ====================
+  app.get('/api/iois/dm/:memberA/:memberB', (req: Request, res: Response) => {
+    const a = req.params.memberA.trim().toUpperCase();
+    const b = req.params.memberB.trim().toUpperCase();
+    const db = readDb();
+    const thread = db.directMessages.filter(
+      (m) =>
+        (m.fromMemberId.toUpperCase() === a && m.toMemberId.toUpperCase() === b) ||
+        (m.fromMemberId.toUpperCase() === b && m.toMemberId.toUpperCase() === a)
+    );
+    res.json({ success: true, messages: thread });
+  });
+
+  app.post('/api/iois/dm', (req: Request, res: Response) => {
+    try {
+      const { fromMemberId, toMemberId, text, imageUrl, videoUrl, linkUrl } = req.body;
+      if (!fromMemberId || !toMemberId || (!text && !imageUrl && !videoUrl && !linkUrl)) {
+        return res.status(400).json({ success: false, message: 'संदेश या मीडिया आवश्यक है।' });
+      }
+      const db = readDb();
+      const fromUser = db.users.find((u) => u.memberId.toUpperCase() === String(fromMemberId).trim().toUpperCase());
+      const toUser = db.users.find((u) => u.memberId.toUpperCase() === String(toMemberId).trim().toUpperCase());
+      if (!fromUser || !toUser) return res.status(404).json({ success: false, message: 'यूजर नहीं मिला।' });
+
+      const msg: DirectMessage = {
+        id: `dm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        fromMemberId: fromUser.memberId,
+        toMemberId: toUser.memberId,
+        text: (text || '').trim(),
+        imageUrl: imageUrl || undefined,
+        videoUrl: videoUrl || undefined,
+        linkUrl: linkUrl || undefined,
+        timestamp: new Date().toISOString(),
+        read: false,
+      };
+      db.directMessages.push(msg);
+      writeDb(db);
+
+      sendToMemberSockets(toUser.memberId, {
+        type: 'new_dm',
+        message: msg,
+        fromName: fromUser.name,
+        fromUsername: fromUser.username,
+      });
+
+      res.json({ success: true, message: msg });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message });
+    }
+  });
+
+  app.post('/api/iois/dm/read', (req: Request, res: Response) => {
+    const { readerId, senderId } = req.body;
+    const r = String(readerId || '').trim().toUpperCase();
+    const s = String(senderId || '').trim().toUpperCase();
+    const db = readDb();
+    let changed = false;
+    db.directMessages.forEach((m) => {
+      if (m.toMemberId.toUpperCase() === r && m.fromMemberId.toUpperCase() === s && !m.read) {
+        m.read = true;
+        changed = true;
+      }
+    });
+    if (changed) writeDb(db);
+    res.json({ success: true });
+  });
+
+  // ==================== IOIS CHAT & HELP: GROUP CHATS ====================
+  app.get('/api/iois/groups/:memberId', (req: Request, res: Response) => {
+    const cleanId = req.params.memberId.trim().toUpperCase();
+    const db = readDb();
+    const myGroups = db.groups
+      .filter((g) => g.members.some((m) => m.toUpperCase() === cleanId))
+      .map((g) => {
+        const msgs = db.groupMessages.filter((m) => m.groupId === g.id);
+        const lastMsg = msgs[msgs.length - 1];
+        const unread = msgs.filter(
+          (m) => m.senderId.toUpperCase() !== cleanId && !(m.readBy || []).includes(cleanId)
+        ).length;
+        return {
+          ...g,
+          lastMessage: lastMsg ? lastMsg.text || 'मीडिया संदेश' : 'ग्रुप बनाया गया',
+          lastTimestamp: lastMsg ? lastMsg.timestamp : g.createdAt,
+          unreadCount: unread,
+        };
+      });
+    res.json({ success: true, groups: myGroups });
+  });
+
+  app.post('/api/iois/groups', (req: Request, res: Response) => {
+    try {
+      const { name, description, avatarEmoji, createdBy, members } = req.body;
+      if (!name || !createdBy) {
+        return res.status(400).json({ success: false, message: 'ग्रुप का नाम आवश्यक है।' });
+      }
+      const db = readDb();
+      const uniqueMembers = Array.from(
+        new Set([String(createdBy).trim().toUpperCase(), ...(Array.isArray(members) ? members.map((m: string) => String(m).trim().toUpperCase()) : [])])
+      ).filter((id) => db.users.some((u) => u.memberId.toUpperCase() === id));
+
+      const group: SocialGroup = {
+        id: `grp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: String(name).trim(),
+        description: (description || '').trim(),
+        avatarEmoji: avatarEmoji || '💬',
+        createdBy: String(createdBy).trim().toUpperCase(),
+        members: uniqueMembers,
+        createdAt: new Date().toISOString(),
+      };
+      db.groups.push(group);
+      writeDb(db);
+      res.json({ success: true, group });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message });
+    }
+  });
+
+  app.post('/api/iois/groups/:groupId/members', (req: Request, res: Response) => {
+    const { memberId, action } = req.body; // 'add' | 'remove'
+    const db = readDb();
+    const grp = db.groups.find((g) => g.id === req.params.groupId);
+    if (!grp) return res.status(404).json({ success: false, message: 'ग्रुप नहीं मिला।' });
+
+    const cleanId = String(memberId).trim().toUpperCase();
+    if (action === 'remove') {
+      grp.members = grp.members.filter((m) => m.toUpperCase() !== cleanId);
+    } else if (!grp.members.includes(cleanId) && db.users.some((u) => u.memberId.toUpperCase() === cleanId)) {
+      grp.members.push(cleanId);
+    }
+    writeDb(db);
+    res.json({ success: true, group: grp });
+  });
+
+  app.get('/api/iois/groups/:groupId/messages', (req: Request, res: Response) => {
+    const db = readDb();
+    const msgs = db.groupMessages.filter((m) => m.groupId === req.params.groupId);
+    res.json({ success: true, messages: msgs });
+  });
+
+  app.post('/api/iois/groups/:groupId/messages', (req: Request, res: Response) => {
+    try {
+      const { senderId, text, imageUrl, videoUrl, linkUrl } = req.body;
+      const db = readDb();
+      const grp = db.groups.find((g) => g.id === req.params.groupId);
+      if (!grp) return res.status(404).json({ success: false, message: 'ग्रुप नहीं मिला।' });
+      const sender = db.users.find((u) => u.memberId.toUpperCase() === String(senderId).trim().toUpperCase());
+      if (!sender) return res.status(404).json({ success: false, message: 'सदस्य नहीं मिला।' });
+
+      const msg: GroupMessage = {
+        id: `gmsg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        groupId: grp.id,
+        senderId: sender.memberId,
+        senderName: sender.name,
+        senderUsername: sender.username,
+        senderPic: sender.profilePic || '',
+        senderFrame: sender.avatarFrame || 'rainbow_vortex',
+        text: (text || '').trim(),
+        imageUrl: imageUrl || undefined,
+        videoUrl: videoUrl || undefined,
+        linkUrl: linkUrl || undefined,
+        timestamp: new Date().toISOString(),
+        readBy: [sender.memberId],
+      };
+      db.groupMessages.push(msg);
+      writeDb(db);
+
+      grp.members.forEach((mId) => {
+        if (mId.toUpperCase() !== sender.memberId.toUpperCase()) {
+          sendToMemberSockets(mId, { type: 'new_group_msg', groupId: grp.id, groupName: grp.name, message: msg });
+        }
+      });
+
+      res.json({ success: true, message: msg });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message });
+    }
+  });
+
+  app.post('/api/iois/groups/:groupId/read', (req: Request, res: Response) => {
+    const cleanId = String(req.body.memberId || '').trim().toUpperCase();
+    const db = readDb();
+    let changed = false;
+    db.groupMessages.forEach((m) => {
+      if (m.groupId === req.params.groupId) {
+        m.readBy = m.readBy || [];
+        if (!m.readBy.includes(cleanId)) {
+          m.readBy.push(cleanId);
+          changed = true;
+        }
+      }
+    });
+    if (changed) writeDb(db);
+    res.json({ success: true });
+  });
+
+  // ==================== DASHBOARD NOTIFICATIONS CENTER ====================
+  app.get('/api/iois/notifications/:memberId', (req: Request, res: Response) => {
+    const cleanId = req.params.memberId.trim().toUpperCase();
+    const db = readDb();
+    const user = db.users.find((u) => u.memberId.toUpperCase() === cleanId);
+    if (!user) return res.status(404).json({ success: false });
+
+    // Unread DMs grouped by sender
+    const unreadDms = db.directMessages.filter((m) => m.toMemberId.toUpperCase() === cleanId && !m.read);
+    const senderMap = new Map<string, { count: number; lastMessage: string; lastTimestamp: string }>();
+    unreadDms.forEach((m) => {
+      const prev = senderMap.get(m.fromMemberId) || { count: 0, lastMessage: '', lastTimestamp: '' };
+      senderMap.set(m.fromMemberId, {
+        count: prev.count + 1,
+        lastMessage: m.text || (m.imageUrl ? '📷 फोटो' : m.videoUrl ? '🎥 वीडियो' : '🔗 लिंक'),
+        lastTimestamp: m.timestamp,
+      });
+    });
+
+    const dmSenders = Array.from(senderMap.entries()).map(([senderId, info]) => {
+      const s = db.users.find((u) => u.memberId === senderId);
+      return {
+        senderId,
+        senderName: s?.name || senderId,
+        senderUsername: s?.username,
+        senderPic: s?.profilePic || '',
+        senderFrame: s?.avatarFrame || 'rainbow_vortex',
+        ...info,
+      };
+    });
+
+    // Unread Group Messages
+    const myGroups = db.groups.filter((g) => g.members.some((m) => m.toUpperCase() === cleanId));
+    const groupUnreads = myGroups
+      .map((g) => {
+        const unreadMsgs = db.groupMessages.filter(
+          (m) => m.groupId === g.id && m.senderId.toUpperCase() !== cleanId && !(m.readBy || []).includes(cleanId)
+        );
+        if (unreadMsgs.length === 0) return null;
+        const last = unreadMsgs[unreadMsgs.length - 1];
+        return {
+          groupId: g.id,
+          groupName: g.name,
+          avatarEmoji: g.avatarEmoji || '💬',
+          count: unreadMsgs.length,
+          lastMessage: `${last.senderName}: ${last.text || 'मीडिया'}`,
+          lastTimestamp: last.timestamp,
+        };
+      })
+      .filter(Boolean);
+
+    const friendRequests = (user.friendRequestsReceived || [])
+      .map((id) => db.users.find((u) => u.memberId === id))
+      .filter(Boolean)
+      .map((u) => ({
+        memberId: u!.memberId,
+        username: u!.username,
+        name: u!.name,
+        profilePic: u!.profilePic || '',
+        avatarFrame: u!.avatarFrame || 'rainbow_vortex',
+      }));
+
+    res.json({
+      success: true,
+      totalUnreadDms: unreadDms.length,
+      totalUnreadGroups: groupUnreads.reduce((sum: number, g: any) => sum + g.count, 0),
+      pendingFriendRequests: friendRequests.length,
+      dmSenders,
+      groupUnreads,
+      friendRequests,
+    });
+  });
+
+  // ==================== CONTACT US INQUIRIES ====================
+  app.post('/api/contact', (req: Request, res: Response) => {
+    try {
+      const { name, email, phone, subject, message } = req.body;
+      if (!name || !message) {
+        return res.status(400).json({ success: false, message: 'कृपया नाम और संदेश लिखें।' });
+      }
+      const db = readDb();
+      const inquiry: ContactInquiry = {
+        id: `cnt-${Date.now()}`,
+        name: String(name).trim(),
+        email: String(email || '').trim(),
+        phone: String(phone || '').trim(),
+        subject: String(subject || 'सामान्य सहायता').trim(),
+        message: String(message).trim(),
+        createdAt: new Date().toISOString(),
+        status: 'new',
+      };
+      db.contactInquiries.unshift(inquiry);
+      writeDb(db);
+      res.json({ success: true, inquiry });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message });
+    }
+  });
+
+  app.get('/api/admin/contacts', (_req: Request, res: Response) => {
+    const db = readDb();
+    res.json({ success: true, inquiries: db.contactInquiries });
+  });
+
+  app.post('/api/admin/contacts/:id/resolve', (req: Request, res: Response) => {
+    const db = readDb();
+    const item = db.contactInquiries.find((c) => c.id === req.params.id);
+    if (item) {
+      item.status = 'resolved';
+      writeDb(db);
+    }
+    res.json({ success: true });
+  });
+
+  // ==================== ADMIN ROUTES & STEALTH IOIS MONITOR ====================
+  app.get('/api/admin/users', (_req: Request, res: Response) => {
+    const db = readDb();
     const sorted = [...db.users].sort(
       (a, b) => new Date(b.registrationDate).getTime() - new Date(a.registrationDate).getTime()
     );
     res.json({ success: true, users: sorted });
   });
 
-  // Admin: Approve or Reject user registration
+  // STEALTH MONITOR: Read-only inspection of ALL 1-on-1 DMs, ALL Groups, ALL Group Messages, Posts
+  // Strictly NEVER modifies `read` or `readBy` flags and emits NO notifications!
+  app.get('/api/admin/iois/monitor', (_req: Request, res: Response) => {
+    const db = readDb();
+    const userLookup = new Map(db.users.map((u) => [u.memberId.toUpperCase(), u]));
+
+    // Build DM conversation threads
+    const dmPairs = new Map<string, { pairKey: string; userA: any; userB: any; messages: DirectMessage[]; lastTimestamp: string }>();
+    db.directMessages.forEach((m) => {
+      const a = m.fromMemberId.toUpperCase();
+      const b = m.toMemberId.toUpperCase();
+      const sortedKey = a < b ? `${a}__${b}` : `${b}__${a}`;
+      if (!dmPairs.has(sortedKey)) {
+        const ua = userLookup.get(a < b ? a : b);
+        const ub = userLookup.get(a < b ? b : a);
+        dmPairs.set(sortedKey, {
+          pairKey: sortedKey,
+          userA: { memberId: ua?.memberId || (a < b ? a : b), name: ua?.name || a, username: ua?.username },
+          userB: { memberId: ub?.memberId || (a < b ? b : a), name: ub?.name || b, username: ub?.username },
+          messages: [],
+          lastTimestamp: m.timestamp,
+        });
+      }
+      const entry = dmPairs.get(sortedKey)!;
+      entry.messages.push(m);
+      entry.lastTimestamp = m.timestamp;
+    });
+
+    const dmConversations = Array.from(dmPairs.values()).sort(
+      (x, y) => new Date(y.lastTimestamp).getTime() - new Date(x.lastTimestamp).getTime()
+    );
+
+    const groupsWithMessages = db.groups.map((g) => ({
+      ...g,
+      messages: db.groupMessages.filter((m) => m.groupId === g.id),
+    }));
+
+    res.json({
+      success: true,
+      dmConversations,
+      groups: groupsWithMessages,
+      posts: db.socialPosts,
+      totalDmsCount: db.directMessages.length,
+      totalGroupsCount: db.groups.length,
+    });
+  });
+
+  app.delete('/api/admin/iois/post/:postId', (req: Request, res: Response) => {
+    const db = readDb();
+    db.socialPosts = db.socialPosts.filter((p) => p.id !== req.params.postId);
+    writeDb(db);
+    res.json({ success: true });
+  });
+
+  app.delete('/api/admin/iois/group/:groupId', (req: Request, res: Response) => {
+    const db = readDb();
+    db.groups = db.groups.filter((g) => g.id !== req.params.groupId);
+    db.groupMessages = db.groupMessages.filter((m) => m.groupId !== req.params.groupId);
+    writeDb(db);
+    res.json({ success: true });
+  });
+
   app.post('/api/admin/user/:memberId/verify', (req: Request, res: Response) => {
     try {
       const { memberId } = req.params;
-      const { action, reason } = req.body; // action: 'approve' | 'reject'
+      const { action, reason } = req.body;
       const db = readDb();
 
       const userIndex = db.users.findIndex((u) => u.memberId.toUpperCase() === memberId.trim().toUpperCase());
-      if (userIndex === -1) {
-        return res.status(404).json({ success: false, message: 'यूजर नहीं मिला।' });
-      }
+      if (userIndex === -1) return res.status(404).json({ success: false, message: 'यूजर नहीं मिला।' });
 
       const user = db.users[userIndex];
       if (action === 'approve') {
         user.verificationStatus = 'approved';
-        user.canShareReferral = true; // referral link is unlocked!
+        user.canShareReferral = true;
         user.rejectionReason = undefined;
-
-        // Send confirmation chat message
         db.messages.push({
           id: `msg-${Date.now()}`,
           memberId: user.memberId,
           sender: 'admin',
-          text: `🎉 बधाई हो ${user.name}! आपका अकाउंट एडमिन द्वारा VERIFY व APPROVE कर दिया गया है। आपका डिजिटल आईडी कार्ड और रेफरल लिंक एक्टिवेट हो चुके हैं। अब आप इनवाइट और अर्न शुरू कर सकते हैं!`,
+          text: `🎉 बधाई हो ${user.name}! आपका अकाउंट एडमिन द्वारा VERIFY व APPROVE कर दिया गया है। आपका डिजिटल आईडी कार्ड और रेफरल लिंक एक्टिवेट हो चुके हैं।`,
           timestamp: new Date().toISOString(),
           read: false,
         });
@@ -882,7 +2417,6 @@ async function startServer() {
         user.verificationStatus = 'rejected';
         user.canShareReferral = false;
         user.rejectionReason = reason || 'पेमेंट सत्यापन में विसंगति या अधूरा स्क्रीनशॉट।';
-
         db.messages.push({
           id: `msg-${Date.now()}`,
           memberId: user.memberId,
@@ -894,27 +2428,61 @@ async function startServer() {
       }
 
       db.users[userIndex] = user;
+      appendAuditLog(db, {
+        eventType: 'verification',
+        status: action === 'approve' ? 'success' : 'rejected',
+        memberId: user.memberId,
+        memberName: user.name,
+        email: user.email,
+        phone: user.phone,
+        reason:
+          action === 'approve'
+            ? 'एडमिन द्वारा KYC अप्रूव किया गया'
+            : `एडमिन द्वारा अस्वीकृत: ${user.rejectionReason}`,
+        source: 'server',
+      });
       writeDb(db);
-
+      writeSeparatedMemberVaults(user);
       res.json({ success: true, message: `यूजर स्टेटस को ${action} किया गया।`, user });
     } catch (err: any) {
       res.status(500).json({ success: false, message: 'सत्यापन में त्रुटि: ' + err.message });
     }
   });
 
-  // Admin: 360° User audit details
+  // Audit Logs Read & Append Endpoints
+  app.get('/api/admin/audit-logs', (_req: Request, res: Response) => {
+    const db = readDb();
+    const sorted = [...(db.auditLogs || [])].sort(
+      (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+    );
+    res.json({ success: true, auditLogs: sorted });
+  });
+
+  app.post('/api/audit-logs', (req: Request, res: Response) => {
+    try {
+      const incoming = req.body;
+      if (!incoming || !incoming.eventType) {
+        return res.status(400).json({ success: false, message: 'अमान्य ऑडिट लॉग डेटा।' });
+      }
+      const db = readDb();
+      if (incoming.id && (db.auditLogs || []).some((l) => l.id === incoming.id)) {
+        return res.json({ success: true, duplicate: true });
+      }
+      const saved = appendAuditLog(db, incoming);
+      writeDb(db);
+      res.json({ success: true, entry: saved });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message });
+    }
+  });
+
   app.get('/api/admin/user-audit/:memberId', (req: Request, res: Response) => {
     const { memberId } = req.params;
     const db = readDb();
     const user = db.users.find((u) => u.memberId.toUpperCase() === memberId.trim().toUpperCase());
-    if (!user) {
-      return res.status(404).json({ success: false, message: 'यूजर नहीं मिला।' });
-    }
+    if (!user) return res.status(404).json({ success: false, message: 'यूजर नहीं मिला।' });
 
-    // Direct referrals of this user
     const userReferrals = db.users.filter((u) => u.sponsorId.toUpperCase() === user.memberId.toUpperCase());
-
-    // Sponsor of this user
     const userSponsor = db.users.find((u) => u.memberId.toUpperCase() === user.sponsorId.toUpperCase());
 
     res.json({
@@ -933,25 +2501,245 @@ async function startServer() {
     });
   });
 
-  // Admin: Update system settings (helpline, announcement, toggle WhatsApp, etc.)
   app.put('/api/admin/settings', (req: Request, res: Response) => {
     try {
       const updates = req.body;
       const db = readDb();
-
+      if (Array.isArray(updates.homeSliderPhotos) && updates.homeSliderPhotos.length > 7) {
+        updates.homeSliderPhotos = updates.homeSliderPhotos.slice(0, 7);
+      }
       db.settings = {
         ...db.settings,
         ...updates,
       };
-
       writeDb(db);
-      res.json({ success: true, message: 'सेटिंग्स सफलतापूर्वक सहेजी गईं!', settings: db.settings });
+      const { adminPassword: _, ...safeSettings } = db.settings;
+      res.json({ success: true, message: 'सेटिंग्स सफलतापूर्वक सहेजी गईं!', settings: safeSettings });
     } catch (err: any) {
       res.status(500).json({ success: false, message: 'सेटिंग्स अपडेट में त्रुटि: ' + err.message });
     }
   });
 
-  // Chat / Messages API: Get chat between user & admin
+  // Non-destructive UNION MERGE from Firebase Firestore / JSON backup (NEVER deletes existing users)
+  app.post('/api/admin/cloud-merge', (req: Request, res: Response) => {
+    try {
+      const {
+        users: incomingUsers,
+        messages: incomingMsgs,
+        directMessages: incomingDms,
+        contactInquiries: incomingContacts,
+        auditLogs: incomingAuditLogs,
+        settings: incomingSettings,
+      } = req.body || {};
+      const db = readDb();
+      let addedUsers = 0;
+      let updatedUsers = 0;
+
+      if (Array.isArray(incomingUsers)) {
+        for (const inc of incomingUsers) {
+          if (!inc || !inc.memberId) continue;
+          const cleanId = String(inc.memberId).trim().toUpperCase();
+          const idx = db.users.findIndex((u) => u.memberId.toUpperCase() === cleanId);
+          if (idx === -1) {
+            const newRec: UserRecord = {
+              ...inc,
+              memberId: cleanId,
+              password: inc.password || 'Password@123',
+              securityQuestion: inc.securityQuestion || 'पसंदीदा शहर या स्कूल का नाम',
+              securityAnswer: inc.securityAnswer || 'delhi',
+              privacySettings: inc.privacySettings || { hidePhone: false, hidePayment: false, hideEmail: false, hideSponsor: false },
+              friends: Array.isArray(inc.friends) ? inc.friends : [],
+              friendRequestsSent: Array.isArray(inc.friendRequestsSent) ? inc.friendRequestsSent : [],
+              friendRequestsReceived: Array.isArray(inc.friendRequestsReceived) ? inc.friendRequestsReceived : [],
+              profileViewsCount: typeof inc.profileViewsCount === 'number' ? inc.profileViewsCount : 0,
+              profileViewers: Array.isArray(inc.profileViewers) ? inc.profileViewers : [],
+              editHistory: Array.isArray(inc.editHistory) ? inc.editHistory : [],
+              originalRegistration: inc.originalRegistration || {
+                name: inc.name || cleanId,
+                email: inc.email || '',
+                phone: inc.phone || '',
+                paymentAddress: inc.paymentAddress || '',
+                planId: inc.planId || 'normal_10',
+                sponsorId: inc.sponsorId || 'EMO10ADMIN01',
+                date: inc.registrationDate || new Date().toISOString(),
+              },
+            };
+            db.users.push(newRec);
+            writeSeparatedMemberVaults(newRec);
+            addedUsers++;
+          } else {
+            const existing = db.users[idx];
+            // Non-destructive enrichment: fill missing fields or verification status (preserve rejected & reason)
+            if (!existing.profilePic && inc.profilePic) existing.profilePic = inc.profilePic;
+            if (!existing.paymentScreenshot && inc.paymentScreenshot) existing.paymentScreenshot = inc.paymentScreenshot;
+            if (!existing.bio && inc.bio) existing.bio = inc.bio;
+            if (existing.verificationStatus === 'pending' && (inc.verificationStatus === 'approved' || inc.verificationStatus === 'rejected')) {
+              existing.verificationStatus = inc.verificationStatus;
+              existing.canShareReferral = inc.verificationStatus === 'approved';
+              if (inc.verificationStatus === 'rejected' && inc.rejectionReason) {
+                existing.rejectionReason = inc.rejectionReason;
+              }
+            }
+            if (!existing.rejectionReason && inc.rejectionReason) {
+              existing.rejectionReason = inc.rejectionReason;
+            }
+            if (inc.password && (!existing.password || existing.password === 'Password@123')) {
+              existing.password = inc.password;
+            }
+            db.users[idx] = existing;
+            writeSeparatedMemberVaults(existing);
+            updatedUsers++;
+          }
+        }
+      }
+
+      if (Array.isArray(incomingMsgs)) {
+        const existingIds = new Set(db.messages.map((m) => m.id));
+        for (const m of incomingMsgs) {
+          if (m && m.id && !existingIds.has(m.id)) {
+            db.messages.push(m);
+            existingIds.add(m.id);
+          }
+        }
+      }
+
+      if (Array.isArray(incomingDms)) {
+        const existingDmIds = new Set(db.directMessages.map((m) => m.id));
+        for (const m of incomingDms) {
+          if (m && m.id && !existingDmIds.has(m.id)) {
+            db.directMessages.push(m);
+            existingDmIds.add(m.id);
+          }
+        }
+      }
+
+      if (Array.isArray(incomingContacts)) {
+        const existingCntIds = new Set(db.contactInquiries.map((c) => c.id));
+        for (const c of incomingContacts) {
+          if (c && c.id && !existingCntIds.has(c.id)) {
+            db.contactInquiries.push(c);
+            existingCntIds.add(c.id);
+          }
+        }
+      }
+
+      if (Array.isArray(incomingAuditLogs)) {
+        if (!Array.isArray(db.auditLogs)) db.auditLogs = [];
+        const existingAuditIds = new Set(db.auditLogs.map((a) => a.id));
+        for (const a of incomingAuditLogs) {
+          if (a && a.id && !existingAuditIds.has(a.id)) {
+            db.auditLogs.push(a);
+            existingAuditIds.add(a.id);
+          }
+        }
+        db.auditLogs.sort((x, y) => new Date(y.timestamp).getTime() - new Date(x.timestamp).getTime());
+        if (db.auditLogs.length > 1000) db.auditLogs = db.auditLogs.slice(0, 1000);
+      }
+
+      if (incomingSettings && typeof incomingSettings === 'object') {
+        const { adminPassword: _, ...safeIncoming } = incomingSettings;
+        db.settings = {
+          ...db.settings,
+          ...safeIncoming,
+        };
+      }
+
+      writeDb(db);
+      res.json({
+        success: true,
+        addedUsers,
+        updatedUsers,
+        totalUsers: db.users.length,
+        users: db.users,
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: 'क्लाउड मर्ज में त्रुटि: ' + err.message });
+    }
+  });
+
+  // Restore a single cloud-verified member into container cache and issue active session
+  app.post('/api/auth/cloud-restore', (req: Request, res: Response) => {
+    try {
+      const { user: incUser, deviceInfo, preserveSessionId } = req.body || {};
+      if (!incUser || !incUser.memberId) {
+        return res.status(400).json({ success: false, message: 'क्लाउड यूजर डेटा अमान्य है।' });
+      }
+      const db = readDb();
+      const cleanId = String(incUser.memberId).trim().toUpperCase();
+      let idx = db.users.findIndex((u) => u.memberId.toUpperCase() === cleanId);
+      const newSessionId =
+        preserveSessionId && incUser.activeSessionId
+          ? String(incUser.activeSessionId)
+          : `sess-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+      if (idx === -1) {
+        const restored: UserRecord = {
+          ...incUser,
+          memberId: cleanId,
+          password: incUser.password || 'Password@123',
+          securityQuestion: incUser.securityQuestion || 'पसंदीदा शहर या स्कूल का नाम',
+          securityAnswer: incUser.securityAnswer || 'delhi',
+          privacySettings: incUser.privacySettings || { hidePhone: false, hidePayment: false, hideEmail: false, hideSponsor: false },
+          friends: Array.isArray(incUser.friends) ? incUser.friends : [],
+          friendRequestsSent: Array.isArray(incUser.friendRequestsSent) ? incUser.friendRequestsSent : [],
+          friendRequestsReceived: Array.isArray(incUser.friendRequestsReceived) ? incUser.friendRequestsReceived : [],
+          profileViewsCount: typeof incUser.profileViewsCount === 'number' ? incUser.profileViewsCount : 0,
+          profileViewers: Array.isArray(incUser.profileViewers) ? incUser.profileViewers : [],
+          editHistory: Array.isArray(incUser.editHistory) ? incUser.editHistory : [],
+          activeDevices: deviceInfo ? [{ ...deviceInfo, lastActive: new Date().toISOString(), isCurrent: true }] : (incUser.activeDevices || []),
+          activeSessionId: newSessionId,
+          originalRegistration: incUser.originalRegistration || {
+            name: incUser.name || cleanId,
+            email: incUser.email || '',
+            phone: incUser.phone || '',
+            paymentAddress: incUser.paymentAddress || '',
+            planId: incUser.planId || 'normal_10',
+            sponsorId: incUser.sponsorId || 'EMO10ADMIN01',
+            date: incUser.registrationDate || new Date().toISOString(),
+          },
+        };
+        db.users.push(restored);
+        idx = db.users.length - 1;
+      } else {
+        db.users[idx].activeSessionId = newSessionId;
+        if (deviceInfo) {
+          if (!db.users[idx].activeDevices) db.users[idx].activeDevices = [];
+          db.users[idx].activeDevices!.forEach((d) => { d.isCurrent = d.deviceId === deviceInfo.deviceId; });
+          if (!db.users[idx].activeDevices!.some((d) => d.deviceId === deviceInfo.deviceId)) {
+            db.users[idx].activeDevices!.unshift({ ...deviceInfo, lastActive: new Date().toISOString(), isCurrent: true });
+          }
+        }
+      }
+
+      appendAuditLog(db, {
+        eventType: 'session_restore',
+        status: db.users[idx].verificationStatus === 'rejected' ? 'rejected' : 'success',
+        memberId: db.users[idx].memberId,
+        memberName: db.users[idx].name,
+        email: db.users[idx].email,
+        phone: db.users[idx].phone,
+        reason: 'क्लाउड / लोकल कैश से सेशन रीस्टोर किया गया',
+        deviceInfo,
+        source: 'server',
+      });
+      writeDb(db);
+      writeSeparatedMemberVaults(db.users[idx]);
+      res.json({
+        success: true,
+        sessionId: newSessionId,
+        user: sanitizeUser(db.users[idx]),
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: 'क्लाउड रिस्टोर त्रुटि: ' + err.message });
+    }
+  });
+
+  // ==================== ADMIN-USER SUPPORT CHAT ====================
+  app.get('/api/chat/all', (_req: Request, res: Response) => {
+    const db = readDb();
+    res.json({ success: true, messages: db.messages });
+  });
+
   app.get('/api/chat/:memberId', (req: Request, res: Response) => {
     const { memberId } = req.params;
     const db = readDb();
@@ -959,20 +2747,42 @@ async function startServer() {
     res.json({ success: true, messages: chat });
   });
 
-  // Chat / Messages API: Send message
+  app.post('/api/chat/read', (req: Request, res: Response) => {
+    try {
+      const { memberId, reader } = req.body;
+      const db = readDb();
+      let updatedCount = 0;
+      db.messages.forEach((m) => {
+        if (m.memberId.toUpperCase() === memberId.trim().toUpperCase()) {
+          if ((reader === 'admin' && m.sender === 'user') || (reader === 'user' && m.sender === 'admin')) {
+            if (!m.read) {
+              m.read = true;
+              updatedCount++;
+            }
+          }
+        }
+      });
+      if (updatedCount > 0) writeDb(db);
+      res.json({ success: true, updatedCount });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message });
+    }
+  });
+
   app.post('/api/chat', (req: Request, res: Response) => {
     try {
-      const { memberId, sender, text, imageUrl, linkUrl } = req.body;
-      if (!memberId || !text) {
-        return res.status(400).json({ success: false, message: 'मेसेज टेक्स्ट अनिवार्य है।' });
+      const { memberId, sender, text, imageUrl, videoUrl, linkUrl } = req.body;
+      if (!memberId || (!text && !imageUrl && !videoUrl && !linkUrl)) {
+        return res.status(400).json({ success: false, message: 'मेसेज, फोटो अथवा वीडियो अनिवार्य है।' });
       }
       const db = readDb();
       const newMessage: ChatMessage = {
         id: `msg-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
         memberId: memberId.trim().toUpperCase(),
         sender: sender === 'admin' ? 'admin' : 'user',
-        text: text.trim(),
+        text: (text || '').trim(),
         imageUrl: imageUrl || undefined,
+        videoUrl: videoUrl || undefined,
         linkUrl: linkUrl || undefined,
         timestamp: new Date().toISOString(),
         read: false,
@@ -992,8 +2802,8 @@ async function startServer() {
   });
   app.use(vite.middlewares);
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`EMO Platform Server running on http://0.0.0.0:${PORT}`);
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`EMO Platform Server + WebSocket running on http://0.0.0.0:${PORT}`);
   });
 }
 

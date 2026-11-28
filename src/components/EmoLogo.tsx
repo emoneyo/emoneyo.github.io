@@ -117,23 +117,56 @@ export const EmoLogo: React.FC<EmoLogoProps> = ({
     );
   }
 
-  // Default navbar variant - ultra-crisp emblem, rainbow brandmark, responsive on mobile & desktop
+  // Default navbar variant - identical unified look across every phone, tablet, and desktop
   return (
-    <div className={`flex items-center gap-2.5 select-none shrink-0 ${className}`}>
-      {renderEmblem(size || 40, 'ring-1 ring-amber-400/70 shadow-sm')}
-      <div className="flex flex-col leading-tight">
-        <div className="flex items-center gap-1.5">
-          <span className="font-black text-xl sm:text-2xl tracking-tight rainbow-text flex items-center">
-            EmoneyO
-          </span>
-          <span className="hidden xs:inline-block bg-gradient-to-r from-amber-400 via-orange-500 to-pink-500 text-white font-black text-[9px] px-2 py-0.5 rounded-full tracking-wider shadow-xs uppercase">
-            EARN ONLINE
-          </span>
-        </div>
-        <span className="text-[10px] font-bold text-slate-600 tracking-tight line-clamp-1">
-          EARN MONEY ONLINE • AI Network
+    <div className={`flex items-center gap-2 select-none shrink-0 ${className}`}>
+      {renderEmblem(size || 38, 'ring-1 ring-amber-400/80 shadow-sm')}
+      <div className="flex flex-col leading-none">
+        <span className="font-black text-lg sm:text-xl tracking-tight rainbow-text">
+          EmoneyO
+        </span>
+        <span className="text-[9px] sm:text-[10px] font-bold text-slate-500 tracking-tight mt-0.5 whitespace-nowrap">
+          EARN MONEY ONLINE
         </span>
       </div>
     </div>
   );
 };
+
+// Uniform brand text component to ensure the iconic rainbow text effect is identical everywhere
+export const EmoneyOSpan: React.FC<{
+  className?: string;
+  size?: 'xs' | 'sm' | 'base' | 'lg' | 'xl' | '2xl' | '3xl';
+  showSubtitle?: boolean;
+}> = ({ className = '', size, showSubtitle = false }) => {
+  const sizeClass =
+    size === 'xs'
+      ? 'text-xs'
+      : size === 'sm'
+      ? 'text-sm'
+      : size === 'base'
+      ? 'text-base'
+      : size === 'lg'
+      ? 'text-lg sm:text-xl'
+      : size === 'xl'
+      ? 'text-xl sm:text-2xl'
+      : size === '2xl'
+      ? 'text-2xl sm:text-3xl'
+      : size === '3xl'
+      ? 'text-3xl sm:text-4xl'
+      : '';
+
+  return (
+    <span className="inline-flex items-baseline gap-1 select-none">
+      <span className={`font-black tracking-tight rainbow-text ${sizeClass} ${className}`}>
+        EmoneyO
+      </span>
+      {showSubtitle && (
+        <span className="text-[10px] font-extrabold text-amber-300 tracking-wider uppercase">
+          (EARN MONEY ONLINE)
+        </span>
+      )}
+    </span>
+  );
+};
+

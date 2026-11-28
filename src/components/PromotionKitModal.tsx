@@ -47,12 +47,12 @@ export const PromotionKitModal: React.FC<PromotionKitModalProps> = ({
 अब कोई भी कमा सकता है घर बैठे कम समय में ज्यादा से ज्यादा पैसा।
 जब गिने चुने लोग कमा सकते हैं तो आप क्यों नहीं!
 
-⭐ 1️⃣ EMO NORMAL EARNING SERVICE:
+⭐ 1️⃣ EmoneyO NORMAL EARNING SERVICE:
 • ₹10 से जॉइनिंग ➔ प्रत्येक डाउनलाइन पर ₹3!
 • ₹50 से जॉइनिंग ➔ प्रत्येक डाउनलाइन पर ₹20!
 • ₹100 से जॉइनिंग ➔ प्रत्येक डाउनलाइन पर ₹55 (55% रिटर्न)!
 
-⭐ 2️⃣ EMO FAST INCOME SERVICE (3 LEVEL तक कमाई):
+⭐ 2️⃣ EmoneyO FAST INCOME SERVICE (3 LEVEL तक कमाई):
 • ₹100 प्लान ➔ Level-1: ₹30 | Level-2: ₹10 | Level-3: ₹5
 • ₹500 प्लान ➔ Level-1: ₹150 | Level-2: ₹75 | Level-3: ₹25
 • ₹1000 प्लान ➔ Level-1: ₹400 | Level-2: ₹150 | Level-3: ₹50
@@ -68,7 +68,7 @@ export const PromotionKitModal: React.FC<PromotionKitModalProps> = ({
       text: `🎓 क्या आप भी पढ़ाई के साथ-साथ ऑनलाइन पॉकेट मनी कमाना चाहते हैं?
 आज सबके पास मोबाइल और इंटरनेट है, तो इसका सही इस्तेमाल करके पैसे कमाएं!
 
-EMO (Earn Money Online) लाया है केवल ₹10 से शुरू होने वाली कमाई:
+EmoneyO (EARN MONEY ONLINE) लाया है केवल ₹10 से शुरू होने वाली कमाई:
 ✅ कोई भारी इनवेस्टमेंट नहीं
 ✅ माता-पिता का UPI खाता भी मान्य
 ✅ 3D डिजिटल आईडी कार्ड तुरंत
@@ -81,10 +81,10 @@ EMO (Earn Money Online) लाया है केवल ₹10 से शुर�
     {
       title: 'टेलीग्राम व सोशल मीडिया डिटेल पोस्ट',
       category: 'Telegram Channel',
-      text: `🔥 EMO SOCIAL NETWORKING AI - EARN MONEY ONLINE 🔥
+      text: `🔥 EmoneyO SOCIAL NETWORKING AI - EARN MONEY ONLINE 🔥
 
 AI और सोशल मीडिया के माध्यम से नेटवर्क बनाकर कमाई करने का नंबर-1 प्लेटफॉर्म!
-EMO NORMAL और FAST 3-LEVEL सेवाओं के साथ अपनी पैसिव इनकम बनाएं।
+EmoneyO NORMAL और FAST 3-LEVEL सेवाओं के साथ अपनी पैसिव इनकम बनाएं।
 
 डायरेक्ट रजिस्ट्रेशन लिंक:
 ${referralLink}
@@ -104,7 +104,7 @@ ${referralLink}
             <Sparkles className="w-5 h-5 text-yellow-200" />
             <div>
               <h3 className="font-black text-base sm:text-lg leading-tight">
-                EMO प्रमोशन किट व सोशल मीडिया पोस्टर
+                EmoneyO प्रमोशन किट व सोशल मीडिया पोस्टर
               </h3>
               <p className="text-[11px] text-amber-100 font-medium">
                 1-क्लिक शेयर और कॉपी-पेस्ट रेडी संदेश
@@ -144,7 +144,7 @@ ${referralLink}
             </div>
 
             <div className="border-t border-white/15 pt-2 flex items-center justify-between text-[10px] text-slate-400">
-              <span>EMO NORMAL & FAST 3-LEVEL INCOME</span>
+              <span>EmoneyO NORMAL & FAST 3-LEVEL INCOME</span>
               <span>100% VERIFIED PLATFORM</span>
             </div>
           </div>

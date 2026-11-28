@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   User as UserIcon,
   ShieldCheck,
@@ -38,11 +38,27 @@ import {
   BadgeCheck,
   SmartphoneNfc,
   RefreshCw,
+  Image as ImageIcon,
+  Video,
+  Paperclip,
+  Play,
+  Calendar,
+  Bell,
+  AtSign,
+  UserPlus,
+  Heart,
+  Shield,
+  Cloud,
 } from 'lucide-react';
-import { User, ReferralMember, ChatMessage, DeviceSession } from '../types';
+import { onAuthStateChanged } from 'firebase/auth';
+import { User, ReferralMember, ChatMessage, DeviceSession, AvatarFrameType } from '../types';
 import { AvatarCropper } from './AvatarCropper';
-import { EmoLogo } from './EmoLogo';
+import { EmoLogo, EmoneyOSpan } from './EmoLogo';
+import { LiveAvatarFrame, ALL_AVATAR_FRAMES } from './LiveAvatarFrame';
+import { IoisSocialHub } from './IoisSocialHub';
 import { api } from '../services/api';
+import { auth, signInWithGoogle } from '../firebase';
+import { saveMemberToCloud } from '../services/firebaseSync';
 
 interface UserDashboardProps {
   user: User;
@@ -50,6 +66,8 @@ interface UserDashboardProps {
   onLogout: () => void;
   onOpenIdCard: () => void;
   onOpenPromotionKit: () => void;
+  onOpenSponsorJoin?: () => void;
+  requestedTab?: { tab: 'pay_overview' | 'team' | 'devices' | 'chat' | 'iois'; nonce: number };
   telegramLink: string;
 }
 
@@ -59,9 +77,16 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
   onLogout,
   onOpenIdCard,
   onOpenPromotionKit,
+  onOpenSponsorJoin,
+  requestedTab,
   telegramLink,
 }) => {
-  const [activeTab, setActiveTab] = useState<'pay_overview' | 'team' | 'devices' | 'chat'>('pay_overview');
+  const [activeTab, setActiveTab] = useState<'pay_overview' | 'team' | 'devices' | 'chat' | 'iois'>('pay_overview');
+  const [ioisNav, setIoisNav] = useState<{
+    subTab: 'feed' | 'explore' | 'friends' | 'dm' | 'groups';
+    targetId?: string;
+    groupId?: string;
+  }>({ subTab: 'feed' });
   const [copiedLink, setCopiedLink] = useState<boolean>(false);
   const [copiedId, setCopiedId] = useState<boolean>(false);
 
@@ -82,23 +107,50 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
 
   const [isLoadingTeam, setIsLoadingTeam] = useState<boolean>(false);
 
-  // Chat with admin
+  // Chat with admin - 2-Way Multimedia
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [chatInput, setChatInput] = useState<string>('');
+  const [chatImage, setChatImage] = useState<string>('');
+  const [chatVideo, setChatVideo] = useState<string>('');
+  const [chatLink, setChatLink] = useState<string>('');
+  const [showLinkInput, setShowLinkInput] = useState<boolean>(false);
   const [isSendingChat, setIsSendingChat] = useState<boolean>(false);
+  const [userUnreadCount, setUserUnreadCount] = useState<number>(0);
+  const [previewMediaModal, setPreviewMediaModal] = useState<{ type: 'image' | 'video'; url: string } | null>(null);
+  const chatImageInputRef = useRef<HTMLInputElement | null>(null);
+  const chatVideoInputRef = useRef<HTMLInputElement | null>(null);
 
   // Multi-Device Security State
   const [isRevokingDevice, setIsRevokingDevice] = useState<boolean>(false);
   const [deviceSuccessMsg, setDeviceSuccessMsg] = useState<string>('');
 
+  // Firebase Cloud Backup State
+  const [cloudBackupEmail, setCloudBackupEmail] = useState<string>(
+    auth.currentUser?.emailVerified ? auth.currentUser.email || '' : ''
+  );
+  const [isSyncingCloud, setIsSyncingCloud] = useState<boolean>(false);
+  const [cloudBackupMsg, setCloudBackupMsg] = useState<string>('');
+
+  // 3D Live Frame Modal & Selection (15 Ultra-Premium 3D Frames)
+  const [showFrameModal, setShowFrameModal] = useState<boolean>(false);
+  const [selectedPreviewFrame, setSelectedPreviewFrame] = useState<AvatarFrameType>(
+    (user.avatarFrame as AvatarFrameType) || 'rainbow_vortex'
+  );
+  const [frameFilterCategory, setFrameFilterCategory] = useState<
+    'all' | 'rainbow' | 'golden' | 'neon' | 'mystic' | 'elemental'
+  >('all');
+  const [isSavingFrame, setIsSavingFrame] = useState<boolean>(false);
+
   // Profile Edit modal
   const [isEditingProfile, setIsEditingProfile] = useState<boolean>(false);
   const [editName, setEditName] = useState<string>(user.name);
+  const [editUsername, setEditUsername] = useState<string>(user.username || '');
+  const [editBio, setEditBio] = useState<string>(user.bio || '');
   const [editEmail, setEditEmail] = useState<string>(user.email);
   const [editPhone, setEditPhone] = useState<string>(user.phone);
   const [editPayment, setEditPayment] = useState<string>(user.paymentAddress);
-  const [editFrame, setEditFrame] = useState<'fire' | 'water' | 'gold' | 'classic'>(
-    user.avatarFrame || 'fire'
+  const [editFrame, setEditFrame] = useState<AvatarFrameType>(
+    (user.avatarFrame as AvatarFrameType) || 'rainbow_vortex'
   );
   const [editPrivacy, setEditPrivacy] = useState(
     user.privacySettings || { hidePhone: false, hidePayment: false, hideEmail: false, hideSponsor: false }
@@ -106,6 +158,74 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
   const [showAvatarCropper, setShowAvatarCropper] = useState<boolean>(false);
   const [isSavingProfile, setIsSavingProfile] = useState<boolean>(false);
   const [profileSuccessMsg, setProfileSuccessMsg] = useState<string>('');
+  const [profileErrorMsg, setProfileErrorMsg] = useState<string>('');
+
+  // IOIS CHAT & HELP Live Notifications
+  const [socialNotifs, setSocialNotifs] = useState<{
+    totalUnreadDms: number;
+    totalUnreadGroups: number;
+    pendingFriendRequests: number;
+    dmSenders: Array<{
+      senderId: string;
+      senderName: string;
+      senderUsername?: string;
+      senderPic?: string;
+      senderFrame?: any;
+      count: number;
+      lastMessage: string;
+      lastTimestamp: string;
+    }>;
+    groupUnreads: Array<{
+      groupId: string;
+      groupName: string;
+      avatarEmoji: string;
+      count: number;
+      lastMessage: string;
+      lastTimestamp: string;
+    }>;
+    friendRequests: Array<{
+      memberId: string;
+      username?: string;
+      name: string;
+      profilePic?: string;
+      avatarFrame?: any;
+    }>;
+  }>({
+    totalUnreadDms: 0,
+    totalUnreadGroups: 0,
+    pendingFriendRequests: 0,
+    dmSenders: [],
+    groupUnreads: [],
+    friendRequests: [],
+  });
+
+  // Sync external requested tab (e.g., from Bottom FooterNav IOIS Chat button)
+  useEffect(() => {
+    if (requestedTab && requestedTab.nonce > 0) {
+      setActiveTab(requestedTab.tab);
+      if (requestedTab.tab === 'iois') {
+        setIoisNav({ subTab: 'feed' });
+      }
+    }
+  }, [requestedTab]);
+
+  // Keep edit form fields synced when opening edit modal
+  useEffect(() => {
+    if (isEditingProfile) {
+      setEditName(user.name);
+      setEditUsername(user.username || '');
+      setEditBio(user.bio || '');
+      setEditEmail(user.email);
+      setEditPhone(user.phone);
+      setEditPayment(user.paymentAddress);
+      setEditFrame((user.avatarFrame as AvatarFrameType) || 'rainbow_vortex');
+      setEditPrivacy(
+        user.privacySettings || { hidePhone: false, hidePayment: false, hideEmail: false, hideSponsor: false }
+      );
+      setProfileErrorMsg('');
+      setProfileSuccessMsg('');
+    }
+  }, [isEditingProfile, user]);
 
   const referralUrl = `${window.location.origin}?ref=${user.memberId}`;
 
@@ -124,22 +244,93 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     }
   };
 
-  // Fetch Chat messages
+  // Fetch Chat messages & calculate unread
   const fetchChat = async () => {
     try {
       const data = await api.getChat(user.memberId);
       if (data.success && data.messages) {
         setChatMessages(data.messages);
+        const unread = data.messages.filter((m: ChatMessage) => m.sender === 'admin' && !m.read).length;
+        setUserUnreadCount(unread);
+        if (activeTab === 'chat' && unread > 0) {
+          api.markChatRead(user.memberId, 'user');
+        }
       }
     } catch (err) {
       console.error('Error fetching chat:', err);
     }
   };
 
+  // Fetch IOIS Social & DM Notifications
+  const fetchSocialNotifications = async () => {
+    try {
+      const res = await api.getSocialNotifications(user.memberId);
+      if (res && res.success) {
+        setSocialNotifs({
+          totalUnreadDms: res.totalUnreadDms || 0,
+          totalUnreadGroups: res.totalUnreadGroups || 0,
+          pendingFriendRequests: res.pendingFriendRequests || 0,
+          dmSenders: res.dmSenders || [],
+          groupUnreads: res.groupUnreads || [],
+          friendRequests: res.friendRequests || [],
+        });
+      }
+    } catch {
+      // ignore on static host
+    }
+  };
+
   useEffect(() => {
     fetchTeam();
     fetchChat();
+    fetchSocialNotifications();
   }, [user.memberId]);
+
+  // 5-Second Live Polling for Admin Support Chat + IOIS Chat & Friend notifications
+  useEffect(() => {
+    const timer = setInterval(() => {
+      fetchChat();
+      fetchSocialNotifications();
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [user.memberId, activeTab]);
+
+  // When user opens Chat tab, mark messages as read immediately
+  useEffect(() => {
+    if (activeTab === 'chat') {
+      setUserUnreadCount(0);
+      api.markChatRead(user.memberId, 'user');
+    }
+  }, [activeTab, user.memberId]);
+
+  // Listen to Firebase Auth state & auto-mirror member profile to Firestore
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (fbUser) => {
+      if (fbUser && fbUser.emailVerified) {
+        setCloudBackupEmail(fbUser.email || '');
+        saveMemberToCloud(user).catch(() => {});
+      } else {
+        setCloudBackupEmail('');
+      }
+    });
+    return () => unsub();
+  }, [user.memberId]);
+
+  const handleActivateCloudBackup = async () => {
+    setIsSyncingCloud(true);
+    setCloudBackupMsg('');
+    try {
+      const fbUser = auth.currentUser?.emailVerified ? auth.currentUser : await signInWithGoogle();
+      setCloudBackupEmail(fbUser.email || '');
+      await saveMemberToCloud(user);
+      setCloudBackupMsg('आपका पूरा डेटा व प्रोफ़ाइल Firebase Cloud पर सुरक्षित सेव हो गया!');
+      setTimeout(() => setCloudBackupMsg(''), 3500);
+    } catch {
+      setCloudBackupMsg('Google Cloud सेव रद्द या विफल रहा। कृपया पुनः प्रयास करें।');
+    } finally {
+      setIsSyncingCloud(false);
+    }
+  };
 
   const copyReferralLink = () => {
     navigator.clipboard.writeText(referralUrl);
@@ -153,26 +344,95 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     setTimeout(() => setCopiedId(false), 2000);
   };
 
-  // Send message in private admin chat
+  // Handle Photo upload in Chat
+  const handleChatImageSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      setChatImage(reader.result as string);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  // Handle Video upload in Chat
+  const handleChatVideoSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      setChatVideo(reader.result as string);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  // Send message in private admin chat with multimedia attachments
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!chatInput.trim()) return;
+    if (!chatInput.trim() && !chatImage && !chatVideo && !chatLink.trim()) return;
 
     setIsSendingChat(true);
     try {
       const data = await api.sendChat({
         memberId: user.memberId,
         sender: 'user',
-        text: chatInput.trim(),
+        text: chatInput.trim() || (chatImage ? '📷 फोटो साझा की' : chatVideo ? '🎥 वीडियो साझा किया' : '🔗 लिंक साझा किया'),
+        imageUrl: chatImage || undefined,
+        videoUrl: chatVideo || undefined,
+        linkUrl: chatLink.trim() || undefined,
       });
       if (data.success && data.message) {
         setChatMessages((prev) => [...prev, data.message]);
         setChatInput('');
+        setChatImage('');
+        setChatVideo('');
+        setChatLink('');
+        setShowLinkInput(false);
       }
     } catch (err) {
       console.error('Error sending message:', err);
     } finally {
       setIsSendingChat(false);
+    }
+  };
+
+  // Save new 3D avatar frame
+  const handleSaveAvatarFrame = async (frameId: string) => {
+    setIsSavingFrame(true);
+    try {
+      const res = await api.updateProfile(user.memberId, { avatarFrame: frameId as any });
+      if (res.success && res.user) {
+        onUpdateUser(res.user);
+        setShowFrameModal(false);
+      }
+    } catch (err) {
+      console.error('Error saving frame:', err);
+    } finally {
+      setIsSavingFrame(false);
+    }
+  };
+
+  // Helper for 3D Frame CSS (8 Ultra Attractive Frames)
+  const getFrameCss = (frameKey: string = user.avatarFrame || 'fire') => {
+    switch (frameKey) {
+      case 'fire':
+        return 'anim-fire-ring ring-4 ring-orange-500 shadow-[0_0_20px_rgba(239,68,68,0.7)]';
+      case 'water':
+        return 'anim-water-ripple ring-4 ring-cyan-400 shadow-[0_0_20px_rgba(6,182,212,0.7)]';
+      case 'gold':
+        return 'anim-gold-herd ring-4 ring-amber-400 shadow-[0_0_25px_rgba(245,158,11,0.8)]';
+      case 'cyber':
+        return 'anim-cyber-neon ring-4 ring-purple-500 shadow-[0_0_25px_rgba(168,85,247,0.8)]';
+      case 'diamond':
+        return 'anim-diamond-prism ring-4 ring-pink-300 shadow-[0_0_25px_rgba(244,114,182,0.8)]';
+      case 'galaxy':
+        return 'anim-galaxy-cosmic ring-4 ring-indigo-500 shadow-[0_0_25px_rgba(99,102,241,0.8)]';
+      case 'emerald':
+        return 'anim-emerald-king ring-4 ring-emerald-400 shadow-[0_0_25px_rgba(16,185,129,0.8)]';
+      case 'rainbow':
+        return 'anim-rainbow-nova ring-4 ring-rose-400 shadow-[0_0_25px_rgba(255,0,127,0.8)]';
+      default:
+        return 'ring-4 ring-slate-300';
     }
   };
 
@@ -207,10 +467,13 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     e.preventDefault();
     setIsSavingProfile(true);
     setProfileSuccessMsg('');
+    setProfileErrorMsg('');
 
     try {
       const data = await api.updateProfile(user.memberId, {
         name: editName.trim(),
+        username: editUsername.trim().replace(/^@/, '').toLowerCase(),
+        bio: editBio.trim(),
         email: editEmail.trim(),
         phone: editPhone.trim(),
         paymentAddress: editPayment.trim(),
@@ -219,32 +482,24 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
       });
       if (data.success && data.user) {
         onUpdateUser(data.user);
-        setProfileSuccessMsg('प्रोफ़ाइल और गोपनीयता सेटिंग्स सफलतापूर्वक अपडेट हो गईं!');
+        setProfileSuccessMsg('प्रोफ़ाइल, @यूजरनेम और गोपनीयता सेटिंग्स सफलतापूर्वक अपडेट हो गईं!');
         setTimeout(() => {
           setIsEditingProfile(false);
           setProfileSuccessMsg('');
-        }, 1500);
+        }, 1200);
+      } else {
+        setProfileErrorMsg(data.message || 'प्रोफ़ाइल अपडेट करने में समस्या आई।');
       }
     } catch (err) {
       console.error('Error updating profile:', err);
+      setProfileErrorMsg('सर्वर से संपर्क करने में समस्या आई।');
     } finally {
       setIsSavingProfile(false);
     }
   };
 
-  // Helper for 3D Frame
-  const getFrameCss = () => {
-    switch (user.avatarFrame || 'fire') {
-      case 'fire':
-        return 'anim-fire-ring ring-4 ring-orange-500 shadow-[0_0_20px_rgba(239,68,68,0.7)]';
-      case 'water':
-        return 'anim-water-ripple ring-4 ring-cyan-400';
-      case 'gold':
-        return 'anim-gold-herd ring-4 ring-amber-400';
-      default:
-        return 'ring-4 ring-slate-300';
-    }
-  };
+  const totalIoisNotifications =
+    socialNotifs.totalUnreadDms + socialNotifs.totalUnreadGroups + socialNotifs.pendingFriendRequests;
 
   return (
     <div className="w-full max-w-4xl mx-auto py-3 sm:py-6 px-2.5 sm:px-6">
@@ -258,71 +513,96 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
         <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-4">
           {/* User info */}
           <div className="flex items-center gap-3.5 sm:gap-4">
-            <div className="relative shrink-0">
-              <div
-                className={`w-16 h-16 sm:w-20 sm:h-20 rounded-full overflow-hidden bg-slate-800 flex items-center justify-center transition-all ${getFrameCss()}`}
-              >
-                {user.profilePic ? (
-                  <img src={user.profilePic} alt={user.name} className="w-full h-full object-cover" />
-                ) : (
-                  <div className="w-full h-full flex items-center justify-center bg-blue-600 font-black text-2xl text-white">
-                    {user.name.charAt(0)}
-                  </div>
-                )}
-              </div>
-              <button
-                onClick={() => setShowAvatarCropper(true)}
-                title="फोटो बदलें"
-                className="absolute bottom-0 right-0 p-1 bg-amber-400 hover:bg-amber-300 text-slate-950 rounded-full shadow-md active:scale-90 transition-all"
-              >
-                <Camera className="w-3.5 h-3.5" />
-              </button>
-            </div>
+            <LiveAvatarFrame
+              frame={user.avatarFrame || 'rainbow_vortex'}
+              profilePic={user.profilePic}
+              name={user.name}
+              size="lg"
+              showEditButton={true}
+              onEditClick={() => setShowAvatarCropper(true)}
+              showFrameSelectorButton={true}
+              onFrameSelectorClick={() => {
+                setSelectedPreviewFrame((user.avatarFrame as AvatarFrameType) || 'rainbow_vortex');
+                setShowFrameModal(true);
+              }}
+            />
 
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="text-[11px] font-bold text-amber-300 uppercase tracking-wider">
-                  Amazon Pay Style
-                </span>
-                {user.verificationStatus === 'approved' ? (
-                  <span className="bg-emerald-500 text-slate-950 text-[10px] font-black px-2 py-0.5 rounded-full flex items-center gap-1 shadow-xs">
-                    <BadgeCheck className="w-3 h-3" />
-                    VERIFIED KYC
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                  <span className="text-[11px] font-bold text-amber-300 uppercase tracking-wider">
+                    <EmoneyOSpan size="xs" /> PAY DASHBOARD
                   </span>
-                ) : (
-                  <span className="bg-amber-400 text-slate-950 text-[10px] font-black px-2 py-0.5 rounded-full flex items-center gap-1 shadow-xs">
-                    <Clock className="w-3 h-3" />
-                    KYC UNDER REVIEW
-                  </span>
-                )}
-              </div>
-
-              <h2 className="text-xl sm:text-2xl font-black tracking-tight text-white mt-0.5">
-                {user.name}
-              </h2>
-
-              <div className="flex flex-wrap items-center gap-2 mt-1">
-                <div className="flex items-center gap-1 bg-white/10 px-2 py-0.5 rounded-lg border border-white/15">
-                  <span className="text-xs font-mono font-bold text-amber-300">
-                    {user.memberId}
-                  </span>
-                  <button
-                    onClick={copyMemberId}
-                    className="p-0.5 text-amber-200 hover:text-white"
-                    title="आईडी कॉपी करें"
-                  >
-                    {copiedId ? <Check className="w-3 h-3 text-emerald-300" /> : <Copy className="w-3 h-3" />}
-                  </button>
+                  {user.verificationStatus === 'approved' ? (
+                    <span className="bg-emerald-500 text-slate-950 text-[10px] font-black px-2 py-0.5 rounded-full flex items-center gap-1 shadow-xs">
+                      <BadgeCheck className="w-3 h-3" />
+                      VERIFIED KYC
+                    </span>
+                  ) : user.verificationStatus === 'rejected' ? (
+                    <span className="bg-rose-600 text-white text-[10px] font-black px-2 py-0.5 rounded-full flex items-center gap-1 shadow-xs">
+                      <AlertTriangle className="w-3 h-3" />
+                      REJECTED (अस्वीकृत)
+                    </span>
+                  ) : (
+                    <span className="bg-amber-400 text-slate-950 text-[10px] font-black px-2 py-0.5 rounded-full flex items-center gap-1 shadow-xs">
+                      <Clock className="w-3 h-3" />
+                      KYC UNDER REVIEW
+                    </span>
+                  )}
                 </div>
-                <span className="text-xs text-blue-200">
-                  {user.planName} (₹{user.planAmount})
-                </span>
+
+                <h2 className="text-lg sm:text-2xl font-black tracking-tight text-white mt-0.5 safe-wrap">
+                  {user.name}
+                </h2>
+
+                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 mt-1">
+                  <div className="flex items-center gap-1 bg-white/10 px-2 py-0.5 rounded-lg border border-white/15">
+                    <span className="text-xs font-mono font-bold text-amber-300">
+                      {user.memberId}
+                    </span>
+                    <button
+                      onClick={copyMemberId}
+                      className="p-0.5 text-amber-200 hover:text-white"
+                      title="आईडी कॉपी करें"
+                    >
+                      {copiedId ? <Check className="w-3 h-3 text-emerald-300" /> : <Copy className="w-3 h-3" />}
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIoisNav({ subTab: 'explore' });
+                      setActiveTab('iois');
+                    }}
+                    className="text-[11px] font-bold bg-indigo-500/30 hover:bg-indigo-500/45 text-cyan-200 px-2 py-0.5 rounded-lg border border-indigo-400/40 flex items-center gap-1 transition-all"
+                    title="अपनी सोशल प्रोफ़ाइल देखें"
+                  >
+                    <AtSign className="w-3 h-3" />
+                    <span>{user.username || user.memberId.toLowerCase()}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIoisNav({ subTab: 'explore' });
+                      setActiveTab('iois');
+                    }}
+                    className="text-[11px] font-bold bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-200 px-2 py-0.5 rounded-lg border border-emerald-400/30 flex items-center gap-1 transition-all"
+                  >
+                    <Eye className="w-3 h-3" />
+                    <span>{user.profileViewsCount || 0} Views</span>
+                  </button>
+                  <span className="text-xs text-blue-200">
+                    {user.planName} (₹{user.planAmount})
+                  </span>
+                  <span className="text-[11px] text-slate-300 flex items-center gap-1 bg-white/5 px-2 py-0.5 rounded-lg border border-white/10">
+                    <Calendar className="w-3 h-3 text-amber-300" />
+                    <span>जॉइनिंग: <strong>{new Date(user.registrationDate).toLocaleDateString('hi-IN')}</strong></span>
+                  </span>
+                </div>
               </div>
-            </div>
           </div>
 
           {/* Quick Header Actions */}
-          <div className="flex items-center gap-2 shrink-0 border-t md:border-t-0 border-white/10 pt-3 md:pt-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0 border-t md:border-t-0 border-white/10 pt-3 md:pt-0">
             <button
               onClick={onOpenIdCard}
               className="flex items-center gap-1.5 px-3 py-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 rounded-xl text-xs font-black shadow-md active:scale-95 transition-all"
@@ -347,12 +627,34 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
           </div>
         </div>
 
+        {/* Persistent Rejection Notice Banner for Rejected Users */}
+        {user.verificationStatus === 'rejected' && (
+          <div className="mt-4 bg-rose-950/90 border-2 border-rose-400 rounded-2xl p-3.5 sm:p-4 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-lg">
+            <div className="space-y-1">
+              <p className="text-xs font-black text-rose-200 uppercase flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0" />
+                <span>आपका KYC सत्यापन अस्वीकृत हुआ है — कारण:</span>
+              </p>
+              <p className="text-xs sm:text-sm font-bold text-white leading-relaxed">
+                {user.rejectionReason || 'पेमेंट सत्यापन में विसंगति या अधूरा स्क्रीनशॉट।'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveTab('chat')}
+              className="px-3.5 py-2 bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs rounded-xl shrink-0 transition-all active:scale-95"
+            >
+              📩 Admin Support Chat पर बात करें
+            </button>
+          </div>
+        )}
+
         {/* ==================== AMAZON PAY EARNINGS WALLET CARD ==================== */}
         <div className="mt-5 bg-gradient-to-r from-amber-500 via-amber-400 to-yellow-400 rounded-2xl p-4 sm:p-5 text-slate-950 shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 border border-amber-300">
           <div>
             <div className="flex items-center gap-1.5">
               <span className="bg-slate-950 text-amber-300 text-[10px] font-black uppercase px-2 py-0.5 rounded-md">
-                EMO PAY WALLET
+                EmoneyO PAY WALLET
               </span>
               <span className="text-xs font-bold text-slate-900">
                 कुल अनुमानित अर्निंग्स (Total Rewards)
@@ -374,35 +676,238 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
             </p>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onOpenSponsorJoin && (
+              <button
+                onClick={onOpenSponsorJoin}
+                className="px-3.5 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white font-black text-xs rounded-xl shadow-md transition-all active:scale-95 flex items-center gap-1.5"
+              >
+                <UserPlus className="w-4 h-4 text-amber-300 shrink-0" />
+                <span>स्पॉन्सर ID से मेंबर जोड़ें</span>
+              </button>
+            )}
             <button
               onClick={onOpenPromotionKit}
               className="px-4 py-2.5 bg-slate-950 hover:bg-slate-900 text-amber-300 font-black text-xs rounded-xl shadow-md transition-all active:scale-95 flex items-center gap-1.5"
             >
-              <Gift className="w-4 h-4 text-amber-400" />
+              <Gift className="w-4 h-4 text-amber-400 shrink-0" />
               <span>इनवाइट & रिवार्ड्स</span>
             </button>
           </div>
         </div>
       </div>
 
-      {/* ==================== AMAZON PAY STYLE 8 QUICK ACTION TILES ==================== */}
-      <div className="mt-4 bg-white rounded-3xl p-4 sm:p-5 border border-slate-200 shadow-md">
+      {/* ==================== LIVE NOTIFICATION CENTER (IOIS CHAT & HELP ALERTS) ==================== */}
+      {totalIoisNotifications > 0 && (
+        <div className="mt-4 bg-gradient-to-r from-indigo-950 via-slate-900 to-indigo-950 text-white rounded-3xl p-3.5 sm:p-4 border border-indigo-500/40 shadow-xl space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 rounded-xl bg-rose-500 text-white flex items-center justify-center shrink-0 shadow-md">
+                <Bell className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-xs sm:text-sm font-black text-amber-300">
+                  IOIS CHAT & HELP लाइव सूचनाएं ({totalIoisNotifications} नए अलर्ट)
+                </h3>
+                <p className="text-[10px] sm:text-[11px] text-slate-300">
+                  किस सदस्य ने कितने मैसेज भेजे और किसकी फ्रेंड रिक्वेस्ट आई है — सीधे टैप करके खोलें
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setIoisNav({ subTab: 'dm' });
+                setActiveTab('iois');
+              }}
+              className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-black rounded-xl shrink-0"
+            >
+              IOIS HUB खोलें
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+            {/* Unread Direct Messages */}
+            {socialNotifs.dmSenders.map((s) => (
+              <button
+                key={s.senderId}
+                type="button"
+                onClick={() => {
+                  setIoisNav({ subTab: 'dm', targetId: s.senderId });
+                  setActiveTab('iois');
+                }}
+                className="flex items-center justify-between gap-2 p-2.5 bg-white/10 hover:bg-white/15 border border-white/15 rounded-2xl text-left transition-all"
+              >
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-black text-white truncate">
+                    💬 {s.senderName} <span className="text-[10px] text-cyan-300 font-mono">@{s.senderUsername || s.senderId}</span>
+                  </p>
+                  <p className="text-[10px] text-slate-300 truncate">{s.lastMessage}</p>
+                </div>
+                <span className="bg-rose-500 text-white text-[10px] font-black px-2 py-0.5 rounded-full shrink-0">
+                  {s.count} मैसेज
+                </span>
+              </button>
+            ))}
+
+            {/* Unread Group Messages */}
+            {socialNotifs.groupUnreads.map((g) => (
+              <button
+                key={g.groupId}
+                type="button"
+                onClick={() => {
+                  setIoisNav({ subTab: 'groups', groupId: g.groupId });
+                  setActiveTab('iois');
+                }}
+                className="flex items-center justify-between gap-2 p-2.5 bg-white/10 hover:bg-white/15 border border-white/15 rounded-2xl text-left transition-all"
+              >
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-black text-white truncate">
+                    {g.avatarEmoji} {g.groupName}
+                  </p>
+                  <p className="text-[10px] text-slate-300 truncate">{g.lastMessage}</p>
+                </div>
+                <span className="bg-amber-400 text-slate-950 text-[10px] font-black px-2 py-0.5 rounded-full shrink-0">
+                  {g.count} नए
+                </span>
+              </button>
+            ))}
+
+            {/* Pending Friend Requests */}
+            {socialNotifs.pendingFriendRequests > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setIoisNav({ subTab: 'friends' });
+                  setActiveTab('iois');
+                }}
+                className="flex items-center justify-between gap-2 p-2.5 bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 rounded-2xl text-left transition-all"
+              >
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-black text-emerald-200 truncate">
+                    🤝 नई फ्रेंड रिक्वेस्ट
+                  </p>
+                  <p className="text-[10px] text-emerald-100 truncate">
+                    {socialNotifs.friendRequests.map((r) => r.name).join(', ')}
+                  </p>
+                </div>
+                <span className="bg-emerald-400 text-slate-950 text-[10px] font-black px-2 py-0.5 rounded-full shrink-0">
+                  {socialNotifs.pendingFriendRequests} रिक्वेस्ट
+                </span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ==================== ACCOUNT SECURITY NOTICE ==================== */}
+      <div className="mt-4 bg-rose-50 border border-rose-200 rounded-2xl p-3 text-left flex items-start gap-2.5 shadow-2xs">
+        <Shield className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+        <p className="text-[11px] font-semibold text-rose-900 leading-relaxed">
+          🔒 <strong>सुरक्षा चेतावनी:</strong> अपना पासवर्ड, OTP या PIN किसी के साथ भी साझा न करें — आधिकारिक Admin, टीम अधिकारी या आधिकारिक HELP LINE के साथ भी नहीं। यदि कोई नया डिवाइस लॉगिन करता है तो पुराना डिवाइस तुरंत लॉगआउट हो जाएगा।
+        </p>
+      </div>
+
+      {/* ==================== FIREBASE CLOUD BACKUP BAR ==================== */}
+      <div
+        className={`mt-3 rounded-2xl p-3 border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-2xs ${
+          cloudBackupEmail
+            ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+            : 'bg-amber-50 border-amber-300 text-amber-950'
+        }`}
+      >
+        <div className="flex items-start gap-2 min-w-0">
+          <Cloud
+            className={`w-4 h-4 shrink-0 mt-0.5 ${
+              cloudBackupEmail ? 'text-emerald-600' : 'text-amber-600'
+            }`}
+          />
+          <div className="text-[11px] leading-snug">
+            {cloudBackupEmail ? (
+              <p className="font-bold">
+                ☁️ Firebase Cloud Backup सक्रिय ({cloudBackupEmail}) — आपका अकाउंट डेटा हमेशा के लिए सुरक्षित है।
+              </p>
+            ) : (
+              <p className="font-semibold">
+                <strong>⚠️ आपका डेटा अभी Firebase Cloud से लिंक नहीं है:</strong> Admin वेरिफिकेशन और किसी भी डिवाइस से लॉगिन के लिए अभी 1-क्लिक में Google Cloud Backup चालू करें!
+              </p>
+            )}
+            {cloudBackupMsg && (
+              <p className="text-[10px] font-extrabold text-emerald-700 mt-0.5">{cloudBackupMsg}</p>
+            )}
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={handleActivateCloudBackup}
+          disabled={isSyncingCloud}
+          className={`px-3 py-1.5 rounded-xl text-[11px] font-black shrink-0 shadow-xs transition-all active:scale-95 disabled:opacity-50 ${
+            cloudBackupEmail
+              ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+              : 'bg-indigo-600 hover:bg-indigo-700 text-white'
+          }`}
+        >
+          {isSyncingCloud
+            ? 'सिंक हो रहा है...'
+            : cloudBackupEmail
+            ? 'अभी Cloud Sync करें'
+            : 'Firebase Cloud Backup चालू करें'}
+        </button>
+      </div>
+
+      {/* ==================== AMAZON PAY STYLE QUICK ACTION TILES ==================== */}
+      <div className="mt-4 bg-white rounded-3xl p-3.5 sm:p-5 border border-slate-200 shadow-md">
         <h3 className="text-xs font-extrabold text-slate-700 uppercase tracking-wide mb-3 flex items-center gap-1.5">
-          <Zap className="w-4 h-4 text-amber-500" />
-          क्विक सर्विसेज व अर्निंग डैशबोर्ड (Quick Actions)
+          <Zap className="w-4 h-4 text-amber-500 shrink-0" />
+          <span className="safe-wrap">क्विक सर्विसेज व अर्निंग डैशबोर्ड (Quick Actions)</span>
         </h3>
 
-        <div className="grid grid-cols-4 sm:grid-cols-8 gap-2 sm:gap-3 text-center">
+        <div className="grid grid-cols-4 sm:grid-cols-5 lg:grid-cols-10 gap-1.5 sm:gap-2.5 text-center">
+          {/* Tile 0: IOIS CHAT & HELP */}
+          <button
+            onClick={() => {
+              setIoisNav({ subTab: 'feed' });
+              setActiveTab('iois');
+            }}
+            className="flex flex-col items-center p-1.5 sm:p-2 rounded-2xl hover:bg-indigo-50/70 transition-all active:scale-95 group relative"
+          >
+            <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-gradient-to-tr from-indigo-600 via-blue-600 to-purple-600 text-white flex items-center justify-center shadow-md group-hover:scale-105 transition-transform relative">
+              <MessageSquare className="w-5 h-5 sm:w-6 sm:h-6 text-amber-300" />
+              {totalIoisNotifications > 0 && (
+                <span className="absolute -top-1 -right-1 bg-rose-500 text-white text-[9px] font-black min-w-4 h-4 px-1 rounded-full flex items-center justify-center border border-white">
+                  {totalIoisNotifications}
+                </span>
+              )}
+            </div>
+            <span className="text-[10px] sm:text-[11px] font-black text-indigo-800 mt-1.5 leading-tight safe-wrap">
+              IOIS CHAT
+            </span>
+          </button>
+
+          {/* Tile 0B: Sponsor Assist Join New Member */}
+          {onOpenSponsorJoin && (
+            <button
+              onClick={onOpenSponsorJoin}
+              className="flex flex-col items-center p-1.5 sm:p-2 rounded-2xl hover:bg-emerald-50/70 transition-all active:scale-95 group"
+            >
+              <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-gradient-to-tr from-emerald-600 to-teal-500 text-white flex items-center justify-center shadow-md group-hover:scale-105 transition-transform">
+                <UserPlus className="w-5 h-5 sm:w-6 sm:h-6 text-white" />
+              </div>
+              <span className="text-[10px] sm:text-[11px] font-bold text-emerald-800 mt-1.5 leading-tight safe-wrap">
+                मेंबर जोड़ें
+              </span>
+            </button>
+          )}
+
           {/* Tile 1: 3D ID Card */}
           <button
             onClick={onOpenIdCard}
-            className="flex flex-col items-center p-2 rounded-2xl hover:bg-blue-50/70 transition-all active:scale-95 group"
+            className="flex flex-col items-center p-1.5 sm:p-2 rounded-2xl hover:bg-blue-50/70 transition-all active:scale-95 group"
           >
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white flex items-center justify-center shadow-md group-hover:scale-105 transition-transform">
-              <QrCode className="w-6 h-6 text-amber-300" />
+            <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white flex items-center justify-center shadow-md group-hover:scale-105 transition-transform">
+              <QrCode className="w-5 h-5 sm:w-6 sm:h-6 text-amber-300" />
             </div>
-            <span className="text-[11px] font-bold text-slate-800 mt-1.5 leading-tight">
+            <span className="text-[10px] sm:text-[11px] font-bold text-slate-800 mt-1.5 leading-tight safe-wrap">
               आईडी कार्ड
             </span>
           </button>
@@ -410,12 +915,12 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
           {/* Tile 2: Refer & Earn */}
           <button
             onClick={onOpenPromotionKit}
-            className="flex flex-col items-center p-2 rounded-2xl hover:bg-amber-50/70 transition-all active:scale-95 group"
+            className="flex flex-col items-center p-1.5 sm:p-2 rounded-2xl hover:bg-amber-50/70 transition-all active:scale-95 group"
           >
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-amber-500 to-orange-500 text-white flex items-center justify-center shadow-md group-hover:scale-105 transition-transform">
-              <Gift className="w-6 h-6 text-white" />
+            <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-gradient-to-tr from-amber-500 to-orange-500 text-white flex items-center justify-center shadow-md group-hover:scale-105 transition-transform">
+              <Gift className="w-5 h-5 sm:w-6 sm:h-6 text-white" />
             </div>
-            <span className="text-[11px] font-bold text-slate-800 mt-1.5 leading-tight">
+            <span className="text-[10px] sm:text-[11px] font-bold text-slate-800 mt-1.5 leading-tight safe-wrap">
               रेफरल किट
             </span>
           </button>
@@ -423,41 +928,46 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
           {/* Tile 3: Team Downlines */}
           <button
             onClick={() => setActiveTab('team')}
-            className="flex flex-col items-center p-2 rounded-2xl hover:bg-emerald-50/70 transition-all active:scale-95 group"
+            className="flex flex-col items-center p-1.5 sm:p-2 rounded-2xl hover:bg-emerald-50/70 transition-all active:scale-95 group"
           >
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-emerald-600 to-teal-600 text-white flex items-center justify-center shadow-md group-hover:scale-105 transition-transform">
-              <Users className="w-6 h-6 text-white" />
+            <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-gradient-to-tr from-emerald-600 to-teal-600 text-white flex items-center justify-center shadow-md group-hover:scale-105 transition-transform">
+              <Users className="w-5 h-5 sm:w-6 sm:h-6 text-white" />
             </div>
-            <span className="text-[11px] font-bold text-slate-800 mt-1.5 leading-tight">
+            <span className="text-[10px] sm:text-[11px] font-bold text-slate-800 mt-1.5 leading-tight safe-wrap">
               मेरी टीम ({referralsData?.stats.totalTeam || 0})
             </span>
           </button>
 
-          {/* Tile 4: Multi-Device Security */}
+          {/* Tile 4: Device Security */}
           <button
             onClick={() => setActiveTab('devices')}
-            className="flex flex-col items-center p-2 rounded-2xl hover:bg-sky-50/70 transition-all active:scale-95 group"
+            className="flex flex-col items-center p-1.5 sm:p-2 rounded-2xl hover:bg-sky-50/70 transition-all active:scale-95 group"
           >
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-sky-600 to-blue-700 text-white flex items-center justify-center shadow-md group-hover:scale-105 transition-transform relative">
-              <SmartphoneNfc className="w-6 h-6 text-white" />
+            <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-gradient-to-tr from-sky-600 to-blue-700 text-white flex items-center justify-center shadow-md group-hover:scale-105 transition-transform relative">
+              <SmartphoneNfc className="w-5 h-5 sm:w-6 sm:h-6 text-white" />
               <span className="absolute -top-1 -right-1 bg-emerald-400 text-slate-950 font-black text-[9px] w-4 h-4 rounded-full flex items-center justify-center border border-white">
                 {user.activeDevices?.length || 1}
               </span>
             </div>
-            <span className="text-[11px] font-bold text-slate-800 mt-1.5 leading-tight">
-              मल्टी-डिवाइस
+            <span className="text-[10px] sm:text-[11px] font-bold text-slate-800 mt-1.5 leading-tight safe-wrap">
+              डिवाइस लॉग्स
             </span>
           </button>
 
           {/* Tile 5: Live Help Chat */}
           <button
             onClick={() => setActiveTab('chat')}
-            className="flex flex-col items-center p-2 rounded-2xl hover:bg-violet-50/70 transition-all active:scale-95 group"
+            className="flex flex-col items-center p-1.5 sm:p-2 rounded-2xl hover:bg-violet-50/70 transition-all active:scale-95 group relative"
           >
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-violet-600 to-purple-600 text-white flex items-center justify-center shadow-md group-hover:scale-105 transition-transform">
-              <MessageSquare className="w-6 h-6 text-white" />
+            <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-gradient-to-tr from-violet-600 to-purple-600 text-white flex items-center justify-center shadow-md group-hover:scale-105 transition-transform relative">
+              <HelpCircle className="w-5 h-5 sm:w-6 sm:h-6 text-white" />
+              {userUnreadCount > 0 && (
+                <span className="absolute -top-1 -right-1 bg-rose-500 text-white text-[9px] font-black w-4 h-4 rounded-full flex items-center justify-center border border-white">
+                  {userUnreadCount}
+                </span>
+              )}
             </div>
-            <span className="text-[11px] font-bold text-slate-800 mt-1.5 leading-tight">
+            <span className="text-[10px] sm:text-[11px] font-bold text-slate-800 mt-1.5 leading-tight safe-wrap">
               हेल्प चैट
             </span>
           </button>
@@ -465,12 +975,12 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
           {/* Tile 6: Edit Profile */}
           <button
             onClick={() => setIsEditingProfile(true)}
-            className="flex flex-col items-center p-2 rounded-2xl hover:bg-slate-100 transition-all active:scale-95 group"
+            className="flex flex-col items-center p-1.5 sm:p-2 rounded-2xl hover:bg-slate-100 transition-all active:scale-95 group"
           >
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-slate-700 to-slate-800 text-white flex items-center justify-center shadow-md group-hover:scale-105 transition-transform">
-              <Edit3 className="w-6 h-6 text-white" />
+            <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-gradient-to-tr from-slate-700 to-slate-800 text-white flex items-center justify-center shadow-md group-hover:scale-105 transition-transform">
+              <Edit3 className="w-5 h-5 sm:w-6 sm:h-6 text-white" />
             </div>
-            <span className="text-[11px] font-bold text-slate-800 mt-1.5 leading-tight">
+            <span className="text-[10px] sm:text-[11px] font-bold text-slate-800 mt-1.5 leading-tight safe-wrap">
               प्रोफाइल
             </span>
           </button>
@@ -480,12 +990,12 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
             href={telegramLink}
             target="_blank"
             rel="noreferrer"
-            className="flex flex-col items-center p-2 rounded-2xl hover:bg-sky-50/70 transition-all active:scale-95 group"
+            className="flex flex-col items-center p-1.5 sm:p-2 rounded-2xl hover:bg-sky-50/70 transition-all active:scale-95 group"
           >
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-sky-500 to-blue-500 text-white flex items-center justify-center shadow-md group-hover:scale-105 transition-transform">
-              <Send className="w-6 h-6 text-white" />
+            <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-gradient-to-tr from-sky-500 to-blue-500 text-white flex items-center justify-center shadow-md group-hover:scale-105 transition-transform">
+              <Send className="w-5 h-5 sm:w-6 sm:h-6 text-white" />
             </div>
-            <span className="text-[11px] font-bold text-slate-800 mt-1.5 leading-tight">
+            <span className="text-[10px] sm:text-[11px] font-bold text-slate-800 mt-1.5 leading-tight safe-wrap">
               टेलीग्राम
             </span>
           </a>
@@ -493,13 +1003,13 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
           {/* Tile 8: Copy Referral */}
           <button
             onClick={copyReferralLink}
-            className="flex flex-col items-center p-2 rounded-2xl hover:bg-emerald-50/70 transition-all active:scale-95 group"
+            className="flex flex-col items-center p-1.5 sm:p-2 rounded-2xl hover:bg-emerald-50/70 transition-all active:scale-95 group"
           >
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-emerald-500 to-green-600 text-white flex items-center justify-center shadow-md group-hover:scale-105 transition-transform">
-              {copiedLink ? <Check className="w-6 h-6 text-amber-300" /> : <Share2 className="w-6 h-6 text-white" />}
+            <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-gradient-to-tr from-emerald-500 to-green-600 text-white flex items-center justify-center shadow-md group-hover:scale-105 transition-transform">
+              {copiedLink ? <Check className="w-5 h-5 sm:w-6 sm:h-6 text-amber-300" /> : <Share2 className="w-5 h-5 sm:w-6 sm:h-6 text-white" />}
             </div>
-            <span className="text-[11px] font-bold text-slate-800 mt-1.5 leading-tight">
-              {copiedLink ? 'कॉपी हो गया' : 'शेयर लिंक'}
+            <span className="text-[10px] sm:text-[11px] font-bold text-slate-800 mt-1.5 leading-tight safe-wrap">
+              {copiedLink ? 'कॉपी हुआ' : 'शेयर लिंक'}
             </span>
           </button>
         </div>
@@ -524,29 +1034,45 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
         </div>
       )}
 
-      {/* ==================== SUB-TABS (Overview, Team, Multi-Device, Chat) ==================== */}
-      <div className="mt-4 flex items-center gap-2 overflow-x-auto pb-1">
+      {/* ==================== SUB-TABS (Overview, IOIS CHAT & HELP, Team, Devices, Support Chat) ==================== */}
+      <div className="mt-4 flex items-center gap-1.5 sm:gap-2 overflow-x-auto pb-1 scrollbar-none">
         <button
           onClick={() => setActiveTab('pay_overview')}
-          className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-black transition-all shrink-0 ${
+          className={`flex items-center gap-1.5 px-3 sm:px-4 py-2 rounded-xl text-[11px] sm:text-xs font-black transition-all shrink-0 ${
             activeTab === 'pay_overview'
               ? 'bg-blue-600 text-white shadow-md shadow-blue-500/25'
               : 'bg-white text-slate-700 hover:bg-slate-100 border border-slate-200'
           }`}
         >
-          <TrendingUp className="w-4 h-4" />
-          अर्निंग व रेफरल सिस्टम
+          <TrendingUp className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+          अर्निंग व रेफरल
+        </button>
+        <button
+          onClick={() => setActiveTab('iois')}
+          className={`flex items-center gap-1.5 px-3 sm:px-4 py-2 rounded-xl text-[11px] sm:text-xs font-black transition-all shrink-0 ${
+            activeTab === 'iois'
+              ? 'bg-gradient-to-r from-indigo-600 to-purple-600 text-white shadow-md shadow-indigo-500/25'
+              : 'bg-white text-indigo-800 hover:bg-indigo-50 border border-indigo-200'
+          }`}
+        >
+          <Heart className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+          <span>IOIS CHAT & HELP</span>
+          {totalIoisNotifications > 0 && (
+            <span className="bg-rose-500 text-white text-[10px] px-1.5 py-0.2 rounded-full font-black ml-0.5">
+              {totalIoisNotifications}
+            </span>
+          )}
         </button>
         <button
           onClick={() => setActiveTab('team')}
-          className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-black transition-all shrink-0 ${
+          className={`flex items-center gap-1.5 px-3 sm:px-4 py-2 rounded-xl text-[11px] sm:text-xs font-black transition-all shrink-0 ${
             activeTab === 'team'
               ? 'bg-blue-600 text-white shadow-md shadow-blue-500/25'
               : 'bg-white text-slate-700 hover:bg-slate-100 border border-slate-200'
           }`}
         >
-          <Users className="w-4 h-4" />
-          मेरी टीम (टीम लिस्ट)
+          <Users className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+          मेरी टीम
           {referralsData?.stats.totalTeam ? (
             <span className="bg-amber-400 text-slate-950 text-[10px] px-1.5 py-0.2 rounded-full font-bold ml-1">
               {referralsData.stats.totalTeam}
@@ -555,35 +1081,52 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
         </button>
         <button
           onClick={() => setActiveTab('devices')}
-          className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-black transition-all shrink-0 ${
+          className={`flex items-center gap-1.5 px-3 sm:px-4 py-2 rounded-xl text-[11px] sm:text-xs font-black transition-all shrink-0 ${
             activeTab === 'devices'
               ? 'bg-blue-600 text-white shadow-md shadow-blue-500/25'
               : 'bg-white text-slate-700 hover:bg-slate-100 border border-slate-200'
           }`}
         >
-          <Smartphone className="w-4 h-4" />
-          मल्टी-डिवाइस सुरक्षा
+          <Smartphone className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+          डिवाइस सुरक्षा
           <span className="bg-emerald-100 text-emerald-800 text-[10px] px-1.5 py-0.2 rounded-full font-bold ml-1">
             {user.activeDevices?.length || 1}
           </span>
         </button>
         <button
           onClick={() => setActiveTab('chat')}
-          className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-black transition-all shrink-0 ${
+          className={`flex items-center gap-1.5 px-3 sm:px-4 py-2 rounded-xl text-[11px] sm:text-xs font-black transition-all shrink-0 ${
             activeTab === 'chat'
               ? 'bg-blue-600 text-white shadow-md shadow-blue-500/25'
               : 'bg-white text-slate-700 hover:bg-slate-100 border border-slate-200'
           }`}
         >
-          <MessageSquare className="w-4 h-4" />
+          <MessageSquare className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
           सपोर्ट चैट
-          {chatMessages.length > 0 && (
+          {userUnreadCount > 0 ? (
+            <span className="bg-rose-500 text-white text-[10px] px-2 py-0.5 rounded-full font-black ml-1 shadow-xs">
+              {userUnreadCount} नया
+            </span>
+          ) : chatMessages.length > 0 ? (
             <span className="bg-blue-100 text-blue-700 text-[10px] px-1.5 py-0.2 rounded-full font-bold ml-1">
               {chatMessages.length}
             </span>
-          )}
+          ) : null}
         </button>
       </div>
+
+      {/* ==================== TAB 0: IOIS CHAT & HELP HUB ==================== */}
+      {activeTab === 'iois' && (
+        <div className="mt-4">
+          <IoisSocialHub
+            currentUser={user}
+            onUpdateUser={onUpdateUser}
+            initialSubTab={ioisNav.subTab}
+            initialChatTargetId={ioisNav.targetId}
+            initialGroupId={ioisNav.groupId}
+          />
+        </div>
+      )}
 
       {/* ==================== TAB 1: PAY OVERVIEW & REFERRAL ==================== */}
       {activeTab === 'pay_overview' && (
@@ -671,7 +1214,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-1">
                   <a
                     href={`https://wa.me/?text=${encodeURIComponent(
-                      `🚨🚨 आ गया घर बैठे ऑनलाइन कमाई करने का सबसे आसान तरीका (EMO)! EMO NORMAL & FAST INCOME SERVICE से अभी जुड़ें। मेरा स्पॉन्सर आईडी है: ${user.memberId}। इस लिंक से अभी रजिस्टर करें: ${referralUrl}`
+                      `🚨🚨 आ गया घर बैठे ऑनलाइन कमाई करने का सबसे आसान तरीका (EmoneyO)! EmoneyO NORMAL & FAST INCOME SERVICE से अभी जुड़ें। मेरा स्पॉन्सर आईडी है: ${user.memberId}। इस लिंक से अभी रजिस्टर करें: ${referralUrl}`
                     )}`}
                     target="_blank"
                     rel="noreferrer"
@@ -683,7 +1226,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
 
                   <a
                     href={`https://t.me/share/url?url=${encodeURIComponent(referralUrl)}&text=${encodeURIComponent(
-                      `EMO Earn Money Online! जॉइनिंग हेतु स्पॉन्सर आईडी: ${user.memberId}`
+                      `EmoneyO (Earn Money Online)! जॉइनिंग हेतु स्पॉन्सर आईडी: ${user.memberId}`
                     )}`}
                     target="_blank"
                     rel="noreferrer"
@@ -928,9 +1471,9 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
         <div className="mt-4 bg-white rounded-3xl border border-slate-200 shadow-md overflow-hidden flex flex-col h-[480px]">
           <div className="bg-slate-900 px-4 py-3 text-white flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <div className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
+              <div className="w-2.5 h-2.5 rounded-full bg-emerald-400" />
               <span className="font-black text-xs sm:text-sm">
-                EMO आधिकारिक सपोर्ट डेस्क (Official Support)
+                EmoneyO आधिकारिक सपोर्ट डेस्क (Official Support)
               </span>
             </div>
             <span className="text-[10px] text-slate-400">
@@ -962,26 +1505,41 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                       {isAdmin && (
                         <p className="text-[10px] font-black text-blue-600 mb-1 flex items-center gap-1">
                           <ShieldCheck className="w-3 h-3" />
-                          EMO एडमिन (Official)
+                          <EmoneyOSpan size="xs" /> <span>एडमिन (Official)</span>
                         </p>
                       )}
                       <p className="whitespace-pre-wrap">{msg.text}</p>
                       {msg.imageUrl && (
-                        <img
-                          src={msg.imageUrl}
-                          alt="Attachment"
-                          className="mt-2 rounded-xl max-h-48 object-cover border border-slate-200"
-                        />
+                        <div
+                          onClick={() => setPreviewMediaModal({ type: 'image', url: msg.imageUrl! })}
+                          className="mt-2 rounded-xl overflow-hidden max-h-56 border border-slate-200 cursor-pointer hover:opacity-90 transition-opacity"
+                        >
+                          <img
+                            src={msg.imageUrl}
+                            alt="Attachment"
+                            className="w-full h-auto object-cover max-h-56"
+                          />
+                        </div>
+                      )}
+                      {msg.videoUrl && (
+                        <div className="mt-2 rounded-xl overflow-hidden max-h-56 bg-black border border-slate-700">
+                          <video
+                            src={msg.videoUrl}
+                            controls
+                            className="w-full max-h-56 object-contain"
+                            preload="metadata"
+                          />
+                        </div>
                       )}
                       {msg.linkUrl && (
                         <a
                           href={msg.linkUrl}
                           target="_blank"
                           rel="noreferrer"
-                          className="mt-1.5 inline-flex items-center gap-1 text-[11px] underline font-bold"
+                          className="mt-1.5 inline-flex items-center gap-1 text-[11px] underline font-bold bg-white/20 px-2 py-0.5 rounded-lg"
                         >
                           <ExternalLink className="w-3 h-3" />
-                          {msg.linkUrl}
+                          <span className="truncate max-w-[200px]">{msg.linkUrl}</span>
                         </a>
                       )}
                       <span
@@ -1001,7 +1559,108 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
             )}
           </div>
 
-          <form onSubmit={handleSendMessage} className="p-3 bg-white border-t border-slate-200 flex gap-2">
+          {/* Multimedia Attachment Previews */}
+          {(chatImage || chatVideo || showLinkInput) && (
+            <div className="p-2.5 bg-slate-100 border-t border-slate-200 flex flex-wrap items-center gap-2">
+              {chatImage && (
+                <div className="relative inline-block rounded-xl overflow-hidden border border-slate-300">
+                  <img src={chatImage} alt="Attachment Preview" className="w-14 h-14 object-cover" />
+                  <button
+                    type="button"
+                    onClick={() => setChatImage('')}
+                    className="absolute top-0 right-0 bg-rose-600 text-white p-0.5 rounded-bl-lg shadow-xs"
+                    title="फोटो हटाएं"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              )}
+
+              {chatVideo && (
+                <div className="relative inline-flex items-center gap-1.5 bg-blue-100 text-blue-900 px-2.5 py-1.5 rounded-xl border border-blue-300 text-xs font-bold">
+                  <Video className="w-4 h-4 text-blue-700" />
+                  <span>वीडियो चयनित</span>
+                  <button
+                    type="button"
+                    onClick={() => setChatVideo('')}
+                    className="p-0.5 text-rose-600 hover:text-rose-800"
+                    title="वीडियो हटाएं"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {showLinkInput && (
+                <div className="flex-1 min-w-[200px] flex items-center gap-1">
+                  <input
+                    type="url"
+                    placeholder="https://... लिंक यहाँ चिपकाएं"
+                    value={chatLink}
+                    onChange={(e) => setChatLink(e.target.value)}
+                    className="flex-1 px-3 py-1.5 rounded-xl border border-slate-300 text-xs font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowLinkInput(false);
+                      setChatLink('');
+                    }}
+                    className="p-1 text-slate-500 hover:text-slate-800"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Chat Composer Form */}
+          <form onSubmit={handleSendMessage} className="p-3 bg-white border-t border-slate-200 flex items-center gap-1.5 sm:gap-2">
+            {/* Hidden File Inputs */}
+            <input
+              ref={chatImageInputRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={handleChatImageSelect}
+            />
+            <input
+              ref={chatVideoInputRef}
+              type="file"
+              accept="video/mp4,video/webm,video/ogg"
+              className="hidden"
+              onChange={handleChatVideoSelect}
+            />
+
+            {/* Attachment Action Buttons */}
+            <button
+              type="button"
+              onClick={() => chatImageInputRef.current?.click()}
+              title="फोटो / तस्वीर अपलोड करें"
+              className="p-2 rounded-xl text-slate-500 hover:text-blue-600 hover:bg-blue-50 transition-colors shrink-0"
+            >
+              <ImageIcon className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => chatVideoInputRef.current?.click()}
+              title="वीडियो अपलोड करें"
+              className="p-2 rounded-xl text-slate-500 hover:text-purple-600 hover:bg-purple-50 transition-colors shrink-0"
+            >
+              <Video className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowLinkInput(!showLinkInput)}
+              title="लिंक साझा करें"
+              className="p-2 rounded-xl text-slate-500 hover:text-amber-600 hover:bg-amber-50 transition-colors shrink-0"
+            >
+              <ExternalLink className="w-4 h-4" />
+            </button>
+
             <input
               type="text"
               placeholder="सपोर्ट के लिए संदेश लिखें..."
@@ -1011,13 +1670,195 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
             />
             <button
               type="submit"
-              disabled={isSendingChat || !chatInput.trim()}
+              disabled={isSendingChat || (!chatInput.trim() && !chatImage && !chatVideo && !chatLink.trim())}
               className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold text-xs rounded-xl shadow-md transition-all flex items-center gap-1.5 shrink-0"
             >
               <Send className="w-3.5 h-3.5" />
               <span>भेजें</span>
             </button>
           </form>
+        </div>
+      )}
+
+      {/* ==================== 3D ATTRACTIVE FRAME SELECTION MODAL ==================== */}
+      {showFrameModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/80 backdrop-blur-xs">
+          <div className="bg-white rounded-3xl shadow-2xl max-w-lg w-full overflow-hidden flex flex-col border border-slate-200 animate-in zoom-in-95">
+            <div className="bg-gradient-to-r from-blue-700 via-indigo-600 to-purple-700 px-5 py-4 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-5 h-5 text-amber-300" />
+                <h3 className="font-black text-sm sm:text-base">3D आकर्षक प्रोफ़ाइल फ्रेम गैलरी (Attractive Frames)</h3>
+              </div>
+              <button
+                onClick={() => setShowFrameModal(false)}
+                className="p-1 rounded-full hover:bg-white/20 text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-5 overflow-y-auto max-h-[75vh] space-y-4">
+              {/* Grand Live 3D Preview Card */}
+              <div className="relative bg-gradient-to-br from-slate-950 via-slate-900 to-blue-950 rounded-3xl p-5 text-center text-white flex flex-col items-center border border-white/10 shadow-2xl overflow-hidden">
+                <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(59,130,246,0.15)_0,transparent_70%)] pointer-events-none" />
+                <span className="relative text-[10px] uppercase font-black text-amber-300 tracking-widest mb-3 px-3 py-0.5 rounded-full bg-white/10 border border-white/10">
+                  ✨ 3D लाइव अवतार प्रीव्यू (Live Avatar Preview)
+                </span>
+
+                <div className="my-2">
+                  <LiveAvatarFrame
+                    frame={selectedPreviewFrame}
+                    profilePic={user.profilePic}
+                    name={user.name}
+                    size="xl"
+                  />
+                </div>
+
+                <p className="mt-2 font-black text-lg text-white">{user.name}</p>
+                <div className="mt-1 flex items-center gap-1.5 flex-wrap justify-center">
+                  <span className="text-xs font-bold text-amber-300">
+                    {ALL_AVATAR_FRAMES.find((f) => f.id === selectedPreviewFrame)?.hindiName}
+                  </span>
+                  <span className="text-[10px] text-slate-400">
+                    ({ALL_AVATAR_FRAMES.find((f) => f.id === selectedPreviewFrame)?.name})
+                  </span>
+                </div>
+                <p className="text-xs text-slate-300 mt-1 max-w-sm">
+                  {ALL_AVATAR_FRAMES.find((f) => f.id === selectedPreviewFrame)?.desc}
+                </p>
+              </div>
+
+              {/* Category Filter Pills */}
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 text-xs">
+                {[
+                  { id: 'all', label: `सभी (${ALL_AVATAR_FRAMES.length} फ्रेम)` },
+                  { id: 'rainbow', label: '🌈 रेनबो व मिक्स्ड' },
+                  { id: 'golden', label: '👑 24K रॉयल गोल्ड' },
+                  { id: 'neon', label: '⚡ नियॉन व इलेक्ट्रिक' },
+                  { id: 'mystic', label: '🔮 अर्काना व मिस्टिक' },
+                  { id: 'elemental', label: '🔥 प्राकृतिक तत्व' },
+                ].map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setFrameFilterCategory(cat.id as any)}
+                    className={`px-3 py-1.5 rounded-xl font-bold whitespace-nowrap text-xs transition-all ${
+                      frameFilterCategory === cat.id
+                        ? 'bg-blue-600 text-white shadow-md'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Frames Grid */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {ALL_AVATAR_FRAMES.filter(
+                  (f) => frameFilterCategory === 'all' || f.themeCategory === frameFilterCategory
+                ).map((f) => {
+                  const isSelected = selectedPreviewFrame === f.id;
+                  return (
+                    <div
+                      key={f.id}
+                      onClick={() => setSelectedPreviewFrame(f.id)}
+                      className={`p-3 rounded-2xl border-2 cursor-pointer transition-all flex items-center gap-3 ${
+                        isSelected
+                          ? 'border-blue-600 bg-blue-50/80 shadow-md ring-2 ring-blue-500/20'
+                          : 'border-slate-200 bg-white hover:border-slate-300 hover:shadow-xs'
+                      }`}
+                    >
+                      {/* Live Mini Frame Avatar Preview */}
+                      <LiveAvatarFrame
+                        frame={f.id}
+                        profilePic={user.profilePic}
+                        name={user.name}
+                        size="xs"
+                      />
+
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center justify-between gap-1">
+                          <p className="text-xs font-black text-slate-900 truncate">
+                            {f.hindiName}
+                          </p>
+                          <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-600 shrink-0">
+                            {f.tag}
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-slate-500 font-medium truncate mt-0.5">
+                          {f.name}
+                        </p>
+                        <p className="text-[10px] text-slate-600 leading-snug line-clamp-2 mt-1">
+                          {f.desc}
+                        </p>
+                      </div>
+
+                      <div className="shrink-0 pl-1">
+                        <div
+                          className={`w-5 h-5 rounded-full border-2 flex items-center justify-center transition-all ${
+                            isSelected
+                              ? 'border-blue-600 bg-blue-600 text-white'
+                              : 'border-slate-300 bg-white'
+                          }`}
+                        >
+                          {isSelected && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Action Buttons */}
+              <div className="pt-2 flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowFrameModal(false)}
+                  className="px-4 py-2.5 border border-slate-300 text-slate-700 font-bold text-xs rounded-xl hover:bg-slate-100"
+                >
+                  रद्द करें
+                </button>
+                <button
+                  type="button"
+                  disabled={isSavingFrame}
+                  onClick={() => handleSaveAvatarFrame(selectedPreviewFrame)}
+                  className="flex-1 py-2.5 bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 hover:from-blue-700 hover:to-purple-700 text-white font-black text-xs sm:text-sm rounded-xl shadow-md transition-all active:scale-95 flex items-center justify-center gap-2"
+                >
+                  <Sparkles className="w-4 h-4 text-amber-300" />
+                  <span>{isSavingFrame ? 'सहेज रहे हैं...' : 'यह 3D फ्रेम प्रोफ़ाइल पर लागू करें'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Zoom Media Modal */}
+      {previewMediaModal && (
+        <div className="fixed inset-0 z-70 flex items-center justify-center p-3 bg-black/90 backdrop-blur-md">
+          <div className="relative max-w-2xl w-full bg-slate-900 rounded-2xl p-3 flex flex-col items-center">
+            <button
+              onClick={() => setPreviewMediaModal(null)}
+              className="absolute top-2 right-2 p-1.5 bg-white/20 hover:bg-white/30 text-white rounded-full z-10"
+            >
+              <X className="w-5 h-5" />
+            </button>
+            {previewMediaModal.type === 'image' ? (
+              <img
+                src={previewMediaModal.url}
+                alt="Enlarged"
+                className="max-h-[80vh] w-auto object-contain rounded-xl"
+              />
+            ) : (
+              <video
+                src={previewMediaModal.url}
+                controls
+                autoPlay
+                className="max-h-[80vh] w-full object-contain rounded-xl"
+              />
+            )}
+          </div>
         </div>
       )}
 
@@ -1038,10 +1879,16 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleSaveProfile} className="p-5 overflow-y-auto max-h-[80vh] space-y-3.5">
+            <form onSubmit={handleSaveProfile} className="p-4 sm:p-5 overflow-y-auto max-h-[80vh] space-y-3.5">
+              {profileErrorMsg && (
+                <div className="p-3 bg-rose-50 border border-rose-300 rounded-2xl flex items-center gap-2 text-rose-700 text-xs font-bold">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span>{profileErrorMsg}</span>
+                </div>
+              )}
               {profileSuccessMsg && (
                 <div className="p-3 bg-emerald-50 border border-emerald-300 rounded-2xl flex items-center gap-2 text-emerald-800 text-xs font-bold">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                   <span>{profileSuccessMsg}</span>
                 </div>
               )}
@@ -1062,14 +1909,37 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                 </div>
               </div>
 
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">पूरा नाम</label>
+                  <input
+                    type="text"
+                    required
+                    value={editName}
+                    onChange={(e) => setEditName(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">यूनिक @यूजरनेम (Username)</label>
+                  <input
+                    type="text"
+                    placeholder="rahul_emo"
+                    value={editUsername}
+                    onChange={(e) => setEditUsername(e.target.value.replace(/[^a-zA-Z0-9_]/g, '').toLowerCase())}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-mono font-bold focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
+                  />
+                </div>
+              </div>
+
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">पूरा नाम</label>
-                <input
-                  type="text"
-                  required
-                  value={editName}
-                  onChange={(e) => setEditName(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
+                <label className="block text-xs font-bold text-slate-700 mb-1">बायो / परिचय (Profile Bio)</label>
+                <textarea
+                  rows={2}
+                  placeholder="अपने बारे में और अपनी टीम के बारे में लिखें..."
+                  value={editBio}
+                  onChange={(e) => setEditBio(e.target.value)}
+                  className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-hidden resize-none"
                 />
               </div>
 
@@ -1109,48 +1979,27 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                 />
               </div>
 
-              {/* 3D Frame Selection */}
+              {/* 25 Live 3D Frame Selection */}
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
-                  आईडी कार्ड 3D फ्रेम चुनें
+                  आईडी व प्रोफ़ाइल 3D लाइव फ्रेम चुनें ({ALL_AVATAR_FRAMES.length} प्रीमियम फ्रेम्स)
                 </label>
-                <div className="grid grid-cols-3 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setEditFrame('fire')}
-                    className={`py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 ${
-                      editFrame === 'fire'
-                        ? 'bg-red-500 text-white border-red-600 shadow-md'
-                        : 'bg-slate-50 text-slate-700'
-                    }`}
-                  >
-                    <Flame className="w-3.5 h-3.5" />
-                    Fire Ring
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setEditFrame('water')}
-                    className={`py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 ${
-                      editFrame === 'water'
-                        ? 'bg-cyan-500 text-white border-cyan-600 shadow-md'
-                        : 'bg-slate-50 text-slate-700'
-                    }`}
-                  >
-                    <Droplets className="w-3.5 h-3.5" />
-                    Water
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setEditFrame('gold')}
-                    className={`py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 ${
-                      editFrame === 'gold'
-                        ? 'bg-amber-500 text-white border-amber-600 shadow-md'
-                        : 'bg-slate-50 text-slate-700'
-                    }`}
-                  >
-                    <Crown className="w-3.5 h-3.5" />
-                    Gold
-                  </button>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-36 overflow-y-auto p-1.5 border border-slate-200 rounded-2xl bg-slate-50">
+                  {ALL_AVATAR_FRAMES.map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setEditFrame(f.id)}
+                      className={`py-1.5 px-2 rounded-xl border text-[11px] font-bold flex items-center gap-1.5 truncate transition-all ${
+                        editFrame === f.id
+                          ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white border-blue-700 shadow-sm'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      <span className="shrink-0">{f.icon}</span>
+                      <span className="truncate">{f.hindiName}</span>
+                    </button>
+                  ))}
                 </div>
               </div>
 

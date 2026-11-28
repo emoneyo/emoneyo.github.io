@@ -14,11 +14,16 @@ import {
   QrCode,
   Sparkles,
   Lock,
+  Cloud,
 } from 'lucide-react';
-import { PlanService, User } from '../types';
+import { onAuthStateChanged } from 'firebase/auth';
+import { PlanService, User, AvatarFrameType } from '../types';
 import { AvatarCropper } from './AvatarCropper';
-import { EmoLogo } from './EmoLogo';
+import { EmoLogo, EmoneyOSpan } from './EmoLogo';
+import { LiveAvatarFrame, ALL_AVATAR_FRAMES } from './LiveAvatarFrame';
 import { api } from '../services/api';
+import { auth, signInWithGoogle } from '../firebase';
+import { readFileAsCompressedDataUrl } from '../utils/imageCompress';
 
 interface RegistrationModalProps {
   isOpen: boolean;
@@ -43,7 +48,7 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
 }) => {
   // Form fields
   const [sponsorId, setSponsorId] = useState<string>(preFilledSponsorId || 'EMO10ADMIN01');
-  const [sponsorVerifiedName, setSponsorVerifiedName] = useState<string>('EMO Official Head Office');
+  const [sponsorVerifiedName, setSponsorVerifiedName] = useState<string>('EmoneyO Official Head Office');
   const [isVerifyingSponsor, setIsVerifyingSponsor] = useState<boolean>(false);
   const [sponsorError, setSponsorError] = useState<string>('');
 
@@ -60,7 +65,7 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
   // Profile pic & Avatar cropper
   const [profilePic, setProfilePic] = useState<string>('');
   const [showCropper, setShowCropper] = useState<boolean>(false);
-  const [avatarFrame, setAvatarFrame] = useState<'fire' | 'water' | 'gold' | 'classic'>('fire');
+  const [avatarFrame, setAvatarFrame] = useState<AvatarFrameType>('rainbow_vortex');
   const [personalQrLink, setPersonalQrLink] = useState<string>('');
 
   // Payment screenshot upload
@@ -73,6 +78,9 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string>('');
   const [copiedUpi, setCopiedUpi] = useState<boolean>(false);
+  const [cloudUserEmail, setCloudUserEmail] = useState<string>(auth.currentUser?.email || '');
+  const [isLinkingCloud, setIsLinkingCloud] = useState<boolean>(false);
+  const [showCloudPromptStep, setShowCloudPromptStep] = useState<boolean>(false);
 
   // Selected plan object
   const selectedPlan = services.find((s) => s.id === planId) || services[0];
@@ -81,6 +89,28 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
   useEffect(() => {
     if (preSelectedPlanId) setPlanId(preSelectedPlanId);
   }, [preSelectedPlanId]);
+
+  // Listen to Firebase Auth state for instant Cloud Backup binding
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (u) => {
+      setCloudUserEmail(u?.emailVerified ? u.email || '' : '');
+    });
+    return () => unsub();
+  }, []);
+
+  const handleLinkCloudBackup = async () => {
+    setIsLinkingCloud(true);
+    try {
+      const fbUser = await signInWithGoogle();
+      setCloudUserEmail(fbUser.email || '');
+      if (!email.trim() && fbUser.email) setEmail(fbUser.email);
+      if (!name.trim() && fbUser.displayName) setName(fbUser.displayName);
+    } catch {
+      // Ignore if cancelled
+    } finally {
+      setIsLinkingCloud(false);
+    }
+  };
 
   // Update sponsor if prop changes
   useEffect(() => {
@@ -94,7 +124,7 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
   useEffect(() => {
     if (!selectedPlan) return;
     const amount = selectedPlan.price;
-    const upiUri = `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(upiName)}&am=${amount}&cu=INR&tn=EMO%20Activation%20Plan%20${amount}`;
+    const upiUri = `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(upiName)}&am=${amount}&cu=INR&tn=EmoneyO%20Activation%20Plan%20${amount}`;
 
     QRCode.toDataURL(upiUri, {
       width: 220,
@@ -134,21 +164,24 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
     }
   };
 
-  // Handle Payment Screenshot File Upload
-  const handleScreenshotChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Handle Payment Screenshot File Upload (Auto-compressed to fit localStorage & Firestore safely)
+  const handleScreenshotChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      if (file.size > 8 * 1024 * 1024) {
-        alert('फ़ाइल का आकार 8MB से कम होना चाहिए।');
-        return;
-      }
-      const reader = new FileReader();
-      reader.onload = () => {
-        const result = reader.result as string;
-        setPaymentScreenshot(result);
-        setScreenshotPreview(result);
-      };
-      reader.readAsDataURL(file);
+    if (!file) return;
+    if (file.size > 12 * 1024 * 1024) {
+      alert('फ़ाइल का आकार 12MB से कम होना चाहिए।');
+      return;
+    }
+    try {
+      const compressed = await readFileAsCompressedDataUrl(file, {
+        maxDim: 1000,
+        quality: 0.78,
+        maxChars: 280000,
+      });
+      setPaymentScreenshot(compressed);
+      setScreenshotPreview(compressed);
+    } catch {
+      alert('स्क्रीनशॉट पढ़ने में समस्या आई। कृपया दूसरी इमेज चुनें।');
     }
   };
 
@@ -158,29 +191,9 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
     setTimeout(() => setCopiedUpi(false), 2000);
   };
 
-  // Handle Form Submission
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMessage('');
-
-    if (sponsorError) {
-      setErrorMessage('कृपया मान्य स्पॉन्सर आईडी का उपयोग करें।');
-      return;
-    }
-    if (!name.trim() || !email.trim() || !phone.trim() || !password.trim() || !paymentAddress.trim()) {
-      setErrorMessage('कृपया सभी आवश्यक फ़ील्ड (*) ध्यानपूर्वक भरें।');
-      return;
-    }
-    if (!securityAnswer.trim()) {
-      setErrorMessage('कृपया पासवर्ड रिकवरी के लिए सुरक्षा उत्तर (पसंदीदा शहर या स्कूल का नाम) अवश्य भरें।');
-      return;
-    }
-    if (!paymentScreenshot) {
-      setErrorMessage('पेमेंट स्क्रीनशॉट अपलोड करना अनिवार्य है। बिना पेमेंट स्क्रीनशॉट रजिस्ट्रेशन स्वीकार नहीं किया जाएगा।');
-      return;
-    }
-
+  const submitRegistrationNow = async () => {
     setIsSubmitting(true);
+    setErrorMessage('');
     try {
       const userAgent = navigator.userAgent;
       const isMobile = /Android|iPhone|iPad|iPod/i.test(userAgent);
@@ -226,16 +239,60 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
       });
 
       if (data.success && data.user) {
+        setShowCloudPromptStep(false);
         onRegisterSuccess(data.user);
         onClose();
       } else {
         setErrorMessage(data.message || 'रजिस्ट्रेशन असफल रहा। कृपया पुनः प्रयास करें।');
       }
-    } catch (err: any) {
+    } catch {
       setErrorMessage('नेटवर्क त्रुटि: कृपया पुनः प्रयास करें।');
     } finally {
       setIsSubmitting(false);
     }
+  };
+
+  // Handle Form Submission (tries 1-tap Google Cloud Verification first so Admin sees it live)
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMessage('');
+
+    if (sponsorError) {
+      setErrorMessage('कृपया मान्य स्पॉन्सर आईडी का उपयोग करें।');
+      return;
+    }
+    if (!name.trim() || !email.trim() || !phone.trim() || !password.trim() || !paymentAddress.trim()) {
+      setErrorMessage('कृपया सभी आवश्यक फ़ील्ड (*) ध्यानपूर्वक भरें।');
+      return;
+    }
+    if (!securityAnswer.trim()) {
+      setErrorMessage('कृपया पासवर्ड रिकवरी के लिए सुरक्षा उत्तर (पसंदीदा शहर या स्कूल का नाम) अवश्य भरें।');
+      return;
+    }
+    if (!paymentScreenshot) {
+      setErrorMessage('पेमेंट स्क्रीनशॉट अपलोड करना अनिवार्य है। बिना पेमेंट स्क्रीनशॉट रजिस्ट्रेशन स्वीकार नहीं किया जाएगा।');
+      return;
+    }
+
+    if (!auth.currentUser?.emailVerified && !showCloudPromptStep) {
+      setIsLinkingCloud(true);
+      try {
+        const fbUser = await signInWithGoogle();
+        if (fbUser?.emailVerified) {
+          setCloudUserEmail(fbUser.email || '');
+          await submitRegistrationNow();
+          return;
+        }
+      } catch {
+        // User cancelled or popup blocked -> show guided fallback choice instead of blocking forever
+        setShowCloudPromptStep(true);
+        return;
+      } finally {
+        setIsLinkingCloud(false);
+      }
+    }
+
+    await submitRegistrationNow();
   };
 
   if (!isOpen) return null;
@@ -246,10 +303,11 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
         {/* Header */}
         <div className="bg-gradient-to-r from-blue-700 via-blue-600 to-indigo-700 px-5 py-4 text-white flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5">
-            <EmoLogo variant="badge" size={38} />
+            <EmoLogo variant="badge" size={40} />
             <div>
-              <h2 className="font-black text-base sm:text-lg leading-tight">
-                EMO रजिस्ट्रेशन एवं सर्विस एक्टिवेशन
+              <h2 className="font-black text-base sm:text-lg leading-tight flex items-center gap-1.5 flex-wrap">
+                <EmoneyOSpan size="lg" />
+                <span>रजिस्ट्रेशन एवं सर्विस एक्टिवेशन</span>
               </h2>
               <p className="text-[11px] text-blue-100 font-medium">
                 सुरक्षित व आधिकारिक रजिस्ट्रेशन फॉर्म
@@ -272,6 +330,44 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
               <span>{errorMessage}</span>
             </div>
           )}
+
+          {/* 0. Firebase Zero-Data-Loss Cloud Verification */}
+          <div
+            className={`rounded-2xl p-3 border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+              cloudUserEmail
+                ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                : 'bg-amber-50 border-amber-300 text-amber-950'
+            }`}
+          >
+            <div className="flex items-start gap-2 min-w-0">
+              <Cloud
+                className={`w-4 h-4 shrink-0 mt-0.5 ${
+                  cloudUserEmail ? 'text-emerald-600' : 'text-amber-600'
+                }`}
+              />
+              <div className="text-[11px] leading-snug">
+                {cloudUserEmail ? (
+                  <p className="font-bold">
+                    ✅ Firebase Cloud Backup सक्रिय ({cloudUserEmail}) — आपका डेटा कभी डिलीट या मिस नहीं होगा।
+                  </p>
+                ) : (
+                  <p className="font-semibold">
+                    <strong>स्टेप 1 (जरूरी):</strong> Google से Cloud Verify करें ताकि Admin तुरंत आपका फॉर्म देख व वेरीफाई कर सके।
+                  </p>
+                )}
+              </div>
+            </div>
+            {!cloudUserEmail && (
+              <button
+                type="button"
+                onClick={handleLinkCloudBackup}
+                disabled={isLinkingCloud}
+                className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-black rounded-xl shrink-0 shadow-xs transition-all active:scale-95 disabled:opacity-50"
+              >
+                {isLinkingCloud ? 'लिंक हो रहा है...' : 'Google Cloud Verify करें'}
+              </button>
+            )}
+          </div>
 
           {/* 1. Sponsor Details Section */}
           <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 space-y-2">
@@ -396,70 +492,62 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
             </div>
 
             <div className="flex items-center gap-4">
-              <div
+              <LiveAvatarFrame
+                frame={avatarFrame}
+                profilePic={profilePic}
+                name={name || 'New Member'}
+                size="md"
+                interactive={true}
                 onClick={() => setShowCropper(true)}
-                className={`relative w-16 h-16 rounded-full overflow-hidden border-2 cursor-pointer bg-white flex items-center justify-center shrink-0 shadow-md ${
-                  avatarFrame === 'fire'
-                    ? 'ring-2 ring-red-500'
-                    : avatarFrame === 'gold'
-                    ? 'ring-2 ring-amber-400'
-                    : 'ring-2 ring-blue-500'
-                }`}
-              >
-                {profilePic ? (
-                  <img src={profilePic} alt="Profile" className="w-full h-full object-cover" />
-                ) : (
-                  <Camera className="w-6 h-6 text-slate-400" />
-                )}
-                <div className="absolute inset-0 bg-black/30 flex items-center justify-center opacity-0 hover:opacity-100 transition-opacity text-white text-[9px] font-bold">
-                  बदलें
-                </div>
-              </div>
+              />
 
               <div className="flex-1">
                 <button
                   type="button"
                   onClick={() => setShowCropper(true)}
-                  className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-xs active:scale-95 transition-all"
+                  className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-xs active:scale-95 transition-all flex items-center gap-1.5"
                 >
-                  {profilePic ? 'फोटो पुनः क्रॉप / एडजस्ट करें' : 'फोटो अपलोड करें (WhatsApp क्रॉप)'}
+                  <Camera className="w-3.5 h-3.5" />
+                  <span>{profilePic ? 'फोटो पुनः क्रॉप / एडजस्ट करें' : 'फोटो अपलोड करें (WhatsApp क्रॉप)'}</span>
                 </button>
                 <p className="text-[11px] text-slate-500 mt-1">
-                  यह फोटो आपके 3D डिजिटल आईडी कार्ड और डैशबोर्ड पर प्रदर्शित होगी।
+                  यह फोटो और 3D फ्रेम आपके डिजिटल आईडी कार्ड व डैशबोर्ड पर लाइव प्रदर्शित होगा।
                 </p>
               </div>
             </div>
 
-            {/* Frame Choice */}
-            <div className="flex items-center gap-2 pt-1">
-              <span className="text-[11px] font-bold text-slate-700">3D फ्रेम:</span>
-              <button
-                type="button"
-                onClick={() => setAvatarFrame('fire')}
-                className={`text-[11px] font-bold px-2 py-1 rounded-lg border ${
-                  avatarFrame === 'fire' ? 'bg-red-500 text-white border-red-600' : 'bg-white text-slate-700'
-                }`}
-              >
-                🔥 Fire Ring
-              </button>
-              <button
-                type="button"
-                onClick={() => setAvatarFrame('gold')}
-                className={`text-[11px] font-bold px-2 py-1 rounded-lg border ${
-                  avatarFrame === 'gold' ? 'bg-amber-500 text-white border-amber-600' : 'bg-white text-slate-700'
-                }`}
-              >
-                👑 Gold Herd
-              </button>
-              <button
-                type="button"
-                onClick={() => setAvatarFrame('water')}
-                className={`text-[11px] font-bold px-2 py-1 rounded-lg border ${
-                  avatarFrame === 'water' ? 'bg-cyan-500 text-white border-cyan-600' : 'bg-white text-slate-700'
-                }`}
-              >
-                💧 Water Ripple
-              </button>
+            {/* 3D Live Frame Choice Carousel */}
+            <div className="space-y-1.5 pt-1">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-black text-slate-700 uppercase flex items-center gap-1">
+                  <Sparkles className="w-3 h-3 text-amber-500" />
+                  <span>3D लाइव प्रोफ़ाइल फ्रेम चुनें (Live Animated Frame):</span>
+                </span>
+                <span className="text-[10px] text-blue-700 font-bold bg-blue-50 px-2 py-0.5 rounded-md">
+                  {ALL_AVATAR_FRAMES.find((f) => f.id === avatarFrame)?.hindiName}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 max-w-full">
+                {ALL_AVATAR_FRAMES.map((f) => {
+                  const isSelected = avatarFrame === f.id;
+                  return (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setAvatarFrame(f.id)}
+                      title={f.desc}
+                      className={`px-2.5 py-1.5 rounded-xl font-black text-[10px] whitespace-nowrap transition-all flex items-center gap-1 border shrink-0 ${
+                        isSelected
+                          ? 'bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 text-white border-transparent shadow-md ring-2 ring-blue-400'
+                          : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      <span>{f.icon}</span>
+                      <span>{f.hindiName.split(' ')[0]}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
 
@@ -513,38 +601,80 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
 
           {/* 5. Service Activation Plan Selection */}
           <div className="space-y-2">
-            <label className="block text-xs font-extrabold text-slate-800 uppercase tracking-wide">
-              CHOOSE YOUR SERVICE ACTIVATION JOINING CHARGE *
-            </label>
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-extrabold text-slate-800 uppercase tracking-wide flex items-center gap-1.5">
+                <Sparkles className="w-4 h-4 text-amber-500" />
+                <span>सर्विस एक्टिवेशन प्लान चुनें (CHOOSE JOINING CHARGE) *</span>
+              </label>
+              <span className="text-[10px] font-black text-purple-700 bg-purple-50 border border-purple-200 px-2 py-0.5 rounded-full">
+                रेनबो थीम एक्टिवेटेड
+              </span>
+            </div>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-              {services.map((s) => (
-                <div
-                  key={s.id}
-                  onClick={() => setPlanId(s.id)}
-                  className={`p-2.5 rounded-2xl border-2 cursor-pointer transition-all flex flex-col justify-between ${
-                    planId === s.id
-                      ? 'border-blue-600 bg-blue-50/80 shadow-md ring-2 ring-blue-500/30'
-                      : 'border-slate-200 bg-white hover:border-slate-300'
-                  }`}
-                >
-                  <div>
-                    <span className="text-[10px] font-extrabold text-slate-500 uppercase">
-                      {s.category === 'normal' ? 'Normal' : 'Fast 3-Lvl'}
-                    </span>
-                    <p className="text-xs font-black text-slate-900 leading-snug line-clamp-1">
-                      {s.title}
-                    </p>
-                  </div>
-                  <div className="mt-2 flex items-baseline justify-between">
-                    <span className="text-base font-black text-blue-700">₹{s.price}</span>
-                    {s.perDownline && (
-                      <span className="text-[10px] font-bold text-emerald-600">
-                        +₹{s.perDownline}/DL
+              {services.map((s) => {
+                const isSelected = planId === s.id;
+                if (isSelected) {
+                  return (
+                    <div
+                      key={s.id}
+                      onClick={() => setPlanId(s.id)}
+                      className="relative p-[2.5px] rounded-2xl rainbow-border shadow-xl shadow-pink-500/25 scale-[1.02] transition-all cursor-pointer"
+                    >
+                      <div className="bg-gradient-to-br from-slate-950 via-slate-900 to-indigo-950 text-white rounded-[13.5px] p-2.5 h-full flex flex-col justify-between">
+                        <div>
+                          <div className="flex items-center justify-between mb-1">
+                            <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-gradient-to-r from-pink-500 via-amber-400 to-cyan-400 text-slate-950 flex items-center gap-0.5 shadow-xs">
+                              <Check className="w-2.5 h-2.5 stroke-[3]" />
+                              सक्रिय (Active)
+                            </span>
+                            <span className="text-[9px] font-extrabold text-amber-300 uppercase">
+                              {s.category === 'normal' ? 'Normal' : 'Fast 3-Lvl'}
+                            </span>
+                          </div>
+                          <p className="text-xs font-black text-white leading-snug line-clamp-1">
+                            {s.title}
+                          </p>
+                        </div>
+                        <div className="mt-2.5 flex items-baseline justify-between border-t border-white/15 pt-1.5">
+                          <span className="text-lg font-black rainbow-text">₹{s.price}</span>
+                          {s.perDownline ? (
+                            <span className="text-[10px] font-extrabold text-emerald-300 bg-emerald-950/60 px-1.5 py-0.5 rounded-md border border-emerald-500/40">
+                              +₹{s.perDownline}/DL
+                            </span>
+                          ) : (
+                            <span className="text-[10px] font-bold text-cyan-300">3-लेवल इनकम</span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div
+                    key={s.id}
+                    onClick={() => setPlanId(s.id)}
+                    className="p-2.5 rounded-2xl border-2 border-slate-200 bg-white hover:border-slate-300 cursor-pointer transition-all flex flex-col justify-between hover:shadow-xs active:scale-98"
+                  >
+                    <div>
+                      <span className="text-[10px] font-extrabold text-slate-500 uppercase">
+                        {s.category === 'normal' ? 'Normal' : 'Fast 3-Lvl'}
                       </span>
-                    )}
+                      <p className="text-xs font-black text-slate-800 leading-snug line-clamp-1">
+                        {s.title}
+                      </p>
+                    </div>
+                    <div className="mt-2 flex items-baseline justify-between border-t border-slate-100 pt-1.5">
+                      <span className="text-base font-black text-slate-900">₹{s.price}</span>
+                      {s.perDownline && (
+                        <span className="text-[10px] font-bold text-emerald-600">
+                          +₹{s.perDownline}/DL
+                        </span>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 
@@ -680,14 +810,55 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
             </div>
           </div>
 
+          {/* Guided Firebase Cloud Sync Choice if Google popup was skipped/blocked */}
+          {showCloudPromptStep && !cloudUserEmail && (
+            <div className="bg-amber-50 border-2 border-amber-400 rounded-2xl p-3.5 space-y-2.5">
+              <p className="text-xs font-black text-amber-950 flex items-center gap-1.5">
+                <Cloud className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>अकाउंट को Admin Panel व सभी डिवाइस पर लाइव सेव करने के लिए Google Verify चुनें:</span>
+              </p>
+              <div className="flex flex-col gap-2">
+                <button
+                  type="button"
+                  disabled={isLinkingCloud || isSubmitting}
+                  onClick={async () => {
+                    setIsLinkingCloud(true);
+                    try {
+                      const fbUser = await signInWithGoogle();
+                      if (fbUser?.emailVerified) {
+                        setCloudUserEmail(fbUser.email || '');
+                        await submitRegistrationNow();
+                      }
+                    } catch {
+                      setErrorMessage('Google साइन-इन पूरा नहीं हुआ। आप चाहें तो नीचे वाले बटन से अभी सबमिट कर सकते हैं।');
+                    } finally {
+                      setIsLinkingCloud(false);
+                    }
+                  }}
+                  className="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs rounded-xl shadow-sm active:scale-98 disabled:opacity-50"
+                >
+                  {isLinkingCloud ? 'Google Verify हो रहा है...' : '☁️ Google Verify के साथ सबमिट करें (Admin Panel पर तुरंत दिखेगा)'}
+                </button>
+                <button
+                  type="button"
+                  disabled={isSubmitting || isLinkingCloud}
+                  onClick={() => submitRegistrationNow()}
+                  className="w-full py-2 px-4 bg-white hover:bg-amber-100 border border-amber-300 text-amber-900 font-bold text-[11px] rounded-xl"
+                >
+                  📱 बिना Google के अभी सबमिट करें (केवल इस ब्राउज़र/सर्वर पर)
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Submit Button */}
           <button
             type="submit"
-            disabled={isSubmitting}
+            disabled={isSubmitting || isLinkingCloud}
             className="w-full py-3.5 px-6 rounded-2xl font-black text-sm text-white bg-gradient-to-r from-blue-600 via-blue-700 to-indigo-700 hover:from-blue-700 hover:to-indigo-800 shadow-xl shadow-blue-500/25 active:scale-98 transition-all disabled:opacity-50 flex items-center justify-center gap-2"
           >
-            {isSubmitting ? (
-              <span>रजिस्ट्रेशन एवं स्क्रीनशॉट सबमिट हो रहा है...</span>
+            {isSubmitting || isLinkingCloud ? (
+              <span>{isLinkingCloud ? 'Google Cloud सत्यापन हो रहा है...' : 'रजिस्ट्रेशन एवं स्क्रीनशॉट सबमिट हो रहा है...'}</span>
             ) : (
               <>
                 <Sparkles className="w-4 h-4 text-amber-300" />
