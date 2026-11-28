@@ -48,6 +48,10 @@ import {
   FileSpreadsheet,
   History,
   Laptop,
+  Copy,
+  Server,
+  WifiOff,
+  ClipboardPaste,
 } from 'lucide-react';
 import {
   User,
@@ -65,7 +69,12 @@ import {
 } from '../types';
 import { EmoLogo, EmoneyOSpan } from './EmoLogo';
 import { LiveAvatarFrame, ALL_AVATAR_FRAMES } from './LiveAvatarFrame';
-import { api } from '../services/api';
+import {
+  api,
+  getRemoteApiBaseUrl,
+  setRemoteApiBaseUrl,
+  subscribeCrossTabSync,
+} from '../services/api';
 import { readFileAsCompressedDataUrl } from '../utils/imageCompress';
 
 interface AdminPanelProps {
@@ -141,11 +150,23 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [selectedDmPairKey, setSelectedDmPairKey] = useState<string | null>(null);
   const [selectedMonitorGroupId, setSelectedMonitorGroupId] = useState<string | null>(null);
 
-  // JSON Backup & Restore State
+  // JSON Backup, Cross-Site Sync Code & Server Connection Status
   const [isSyncingBackup, setIsSyncingBackup] = useState<boolean>(false);
   const [backupMsg, setBackupMsg] = useState<string>('');
   const [backupErr, setBackupErr] = useState<string>('');
   const backupJsonInputRef = useRef<HTMLInputElement | null>(null);
+  const [backendStatus, setBackendStatus] = useState<{
+    checked: boolean;
+    connected: boolean;
+    mode: 'live_server' | 'static_local_only';
+    apiBase: string;
+    isStaticHost: boolean;
+    hostLabel?: string;
+  }>({ checked: false, connected: false, mode: 'static_local_only', apiBase: '', isStaticHost: false });
+  const [remoteApiUrlInput, setRemoteApiUrlInput] = useState<string>(() => getRemoteApiBaseUrl());
+  const [syncModalMode, setSyncModalMode] = useState<null | 'export' | 'import'>(null);
+  const [syncCodeText, setSyncCodeText] = useState<string>('');
+  const [isImportingSyncCode, setIsImportingSyncCode] = useState<boolean>(false);
 
   const defaultLeaderProfiles = {
     founder: {
@@ -410,6 +431,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     if (isOpen && isAuthenticated) {
       fetchAllMessages();
       fetchAuditLogsData(true);
+      const unsubscribeSync = subscribeCrossTabSync((reason) => {
+        if (reason === 'users' || reason === 'storage') {
+          fetchAdminUsers(true);
+        }
+        if (reason === 'audit' || reason === 'storage') {
+          fetchAuditLogsData(true);
+        }
+        if (reason === 'messages' || reason === 'storage') {
+          fetchAllMessages();
+        }
+      });
       const interval = setInterval(() => {
         fetchAllMessages();
         if (adminActiveTab === 'users' || adminActiveTab === 'sheets') {
@@ -420,20 +452,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           fetchAuditLogsData(true);
         }
       }, 6000);
-      return () => clearInterval(interval);
+      return () => {
+        unsubscribeSync();
+        clearInterval(interval);
+      };
     }
   }, [isOpen, isAuthenticated, selectedChatUser, adminActiveTab]);
+
+  const refreshConnectionStatus = async () => {
+    const status = await api.checkServerConnection();
+    setBackendStatus({ checked: true, ...status });
+  };
 
   // Download full platform JSON backup
   const handleDownloadJsonBackup = () => {
     const payload = {
       exportedAt: new Date().toISOString(),
       platform: 'EmoneyO',
+      sourceHost: typeof window !== 'undefined' ? window.location.origin : '',
       users,
       settings: settingsForm,
       messages: allMessages,
       directMessages: ioisMonitorData?.dmConversations?.flatMap((c) => c.messages) || [],
       contactInquiries,
+      auditLogs,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -442,7 +484,87 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     a.download = `emoneyo-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    setBackupMsg(`✅ ${users.length} यूज़र्स का JSON बैकअप डाउनलोड हो गया!`);
+    setBackupMsg(`✅ ${users.length} यूज़र्स व ${auditLogs.length} ऑडिट लॉग्स का JSON बैकअप डाउनलोड हो गया!`);
+  };
+
+  const handleOpenCopySyncCode = async () => {
+    setBackupErr('');
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      platform: 'EmoneyO',
+      sourceHost: typeof window !== 'undefined' ? window.location.origin : '',
+      users,
+      settings: settingsForm,
+      messages: allMessages,
+      auditLogs,
+    };
+    try {
+      const jsonStr = JSON.stringify(payload);
+      const bytes = new TextEncoder().encode(jsonStr);
+      let bin = '';
+      for (let i = 0; i < bytes.length; i++) {
+        bin += String.fromCharCode(bytes[i]);
+      }
+      const token = `EMO-SYNC-V1:${btoa(bin)}`;
+      setSyncCodeText(token);
+      setSyncModalMode('export');
+      if (navigator?.clipboard?.writeText) {
+        await navigator.clipboard.writeText(token).catch(() => {});
+        setBackupMsg(`✅ ${users.length} यूज़र्स का सिंक कोड तैयार व कॉपी किया गया — दूसरे प्लेटफॉर्म पर 'सिंक कोड पेस्ट' करें!`);
+      }
+    } catch {
+      const rawJson = JSON.stringify(payload);
+      setSyncCodeText(rawJson);
+      setSyncModalMode('export');
+    }
+  };
+
+  const handleImportSyncCode = async () => {
+    const raw = syncCodeText.trim();
+    if (!raw) {
+      setBackupErr('कृपया पहले सिंक कोड या JSON टेक्स्ट पेस्ट करें।');
+      return;
+    }
+    setIsImportingSyncCode(true);
+    setBackupErr('');
+    try {
+      let jsonStr = raw;
+      if (raw.startsWith('EMO-SYNC-V1:')) {
+        const b64 = raw.slice('EMO-SYNC-V1:'.length).trim();
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) {
+          bytes[i] = bin.charCodeAt(i);
+        }
+        jsonStr = new TextDecoder().decode(bytes);
+      }
+      const parsed = JSON.parse(jsonStr);
+      const importedUsers: User[] = Array.isArray(parsed?.users)
+        ? parsed.users
+        : Array.isArray(parsed)
+        ? parsed
+        : [];
+      const mergeRes = await api.cloudMerge({
+        users: importedUsers,
+        messages: Array.isArray(parsed?.messages) ? parsed.messages : undefined,
+        directMessages: Array.isArray(parsed?.directMessages) ? parsed.directMessages : undefined,
+        contactInquiries: Array.isArray(parsed?.contactInquiries) ? parsed.contactInquiries : undefined,
+        auditLogs: Array.isArray(parsed?.auditLogs) ? parsed.auditLogs : undefined,
+        settings: parsed?.settings || null,
+      });
+      if (mergeRes.users) setUsers(mergeRes.users);
+      await fetchAdminUsers(true);
+      await fetchAuditLogsData(true);
+      setSyncModalMode(null);
+      setSyncCodeText('');
+      setBackupMsg(
+        `✅ सिंक कोड मर्ज सफल! नए जुड़े: ${mergeRes.addedUsers || 0}, अपडेट: ${mergeRes.updatedUsers || 0}, कुल सदस्य: ${mergeRes.totalUsers || users.length}`
+      );
+    } catch {
+      setBackupErr('अमान्य सिंक कोड। कृपया दूसरे प्लेटफॉर्म से कॉपी किया गया पूरा EMO-SYNC-V1 कोड पेस्ट करें।');
+    } finally {
+      setIsImportingSyncCode(false);
+    }
   };
 
   // Upload & non-destructively restore JSON backup
@@ -465,9 +587,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           messages: Array.isArray(parsed?.messages) ? parsed.messages : undefined,
           directMessages: Array.isArray(parsed?.directMessages) ? parsed.directMessages : undefined,
           contactInquiries: Array.isArray(parsed?.contactInquiries) ? parsed.contactInquiries : undefined,
+          auditLogs: Array.isArray(parsed?.auditLogs) ? parsed.auditLogs : undefined,
           settings: parsed?.settings || null,
         });
         if (mergeRes.users) setUsers(mergeRes.users);
+        await fetchAuditLogsData(true);
         setBackupMsg(
           `✅ बैकअप रीस्टोर सफल! नए जोड़े गए: ${mergeRes.addedUsers || 0}, कुल यूज़र्स: ${mergeRes.totalUsers || users.length}`
         );
@@ -500,6 +624,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         await fetchAdminUsers();
         await fetchAllMessages();
         await fetchAuditLogsData();
+        await refreshConnectionStatus();
       } else {
         // Strict security: Never expose password in error!
         setLoginError('गलत पासवर्ड! कृपया सही एडमिन सुरक्षा पासवर्ड दर्ज करें।');
@@ -511,13 +636,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  // Fetch Users (with auto local-cache non-destructive merge)
+  // Fetch Users (with auto local-cache & incomplete-snapshot non-destructive merge)
   const fetchAdminUsers = async (silent = false) => {
     if (!silent) setIsLoadingUsers(true);
     try {
       const cached = api.getCachedLocalUsers();
-      if (cached.length > 0) {
-        await api.cloudMerge({ users: cached }).catch(() => {});
+      const incompleteUserSnapshots = api
+        .getIncompleteRegistrations()
+        .map((r) => r.user)
+        .filter((u): u is User => Boolean(u && u.memberId));
+      const combinedLocal = [...cached, ...incompleteUserSnapshots];
+      if (combinedLocal.length > 0) {
+        await api.cloudMerge({ users: combinedLocal }).catch(() => {});
       }
 
       const data = await api.getAdminUsers();
@@ -876,6 +1006,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   fetchAdminUsers();
                   fetchAllMessages();
                   fetchAuditLogsData(true);
+                  refreshConnectionStatus();
                   if (adminActiveTab === 'iois_monitor') fetchIoisMonitorData();
                 }}
                 title="रिफ्रेश"
@@ -885,22 +1016,63 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </button>
             </div>
 
-            {/* JSON Backup & Restore Utility Bar (Server Vault + JSON Backup) */}
+            {/* Live Connection Status + Cross-Site Sync & JSON Backup Utility Bar */}
             <div className="bg-gradient-to-r from-indigo-950 via-slate-900 to-blue-950 text-white px-4 py-2.5 border-b border-slate-800 shrink-0 space-y-1.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
-                  <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-400" />
+                  {backendStatus.connected ? (
+                    <Server className="w-4 h-4 shrink-0 text-emerald-400" />
+                  ) : (
+                    <WifiOff className="w-4 h-4 shrink-0 text-amber-400" />
+                  )}
                   <div className="text-[11px] leading-tight">
-                    <span className="font-black text-amber-300">
-                      डेटा सुरक्षा व JSON बैकअप (Zero Delete Lock)
-                    </span>
-                    <span className="text-slate-300 ml-1.5 hidden sm:inline">
-                      • हर सदस्य का अलग सिक्योर सर्वर वॉल्ट व लाइव रजिस्ट्रेशन शीट सक्रिय
-                    </span>
+                    {backendStatus.connected ? (
+                      <>
+                        <span className="font-black text-emerald-300">
+                          ✅ लाइव सेंट्रल सर्वर जुड़ा है (Zero Delete Lock Active)
+                        </span>
+                        <span className="text-slate-300 ml-1.5 hidden sm:inline">
+                          • सर्वर वॉल्ट सक्रिय ({backendStatus.hostLabel || 'Live Server'})
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <span className="font-black text-amber-300">
+                          ⚠️ स्टैटिक होस्ट मोड (केवल इसी ब्राउज़र में सेव)
+                        </span>
+                        <span className="text-slate-300 ml-1.5 block sm:inline">
+                          • GitHub Pages पर बिना बैकएंड डेटा अलग रहता है — सिंक कोड / JSON से दूसरे डिवाइस/AI Studio में तुरंत ट्रांसफर करें
+                        </span>
+                      </>
+                    )}
                   </div>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleOpenCopySyncCode}
+                    className="px-2.5 py-1 bg-amber-400/20 hover:bg-amber-400/30 text-amber-200 font-black text-[11px] rounded-lg flex items-center gap-1 border border-amber-400/40"
+                    title="सभी यूज़र्स को AI Studio या दूसरे ब्राउज़र में ले जाने के लिए 1-क्लिक सिंक कोड कॉपी करें"
+                  >
+                    <Copy className="w-3 h-3 text-amber-300" />
+                    <span>सिंक कोड कॉपी</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBackupErr('');
+                      setSyncCodeText('');
+                      setSyncModalMode('import');
+                    }}
+                    className="px-2.5 py-1 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 font-black text-[11px] rounded-lg flex items-center gap-1 border border-emerald-400/40"
+                    title="दूसरे ब्राउज़र या GitHub Pages से कॉपी किया सिंक कोड पेस्ट करके मर्ज करें"
+                  >
+                    <ClipboardPaste className="w-3 h-3 text-emerald-300" />
+                    <span>सिंक कोड पेस्ट</span>
+                  </button>
+
                   <button
                     type="button"
                     onClick={handleDownloadJsonBackup}
@@ -919,7 +1091,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     title="पुराना JSON बैकअप मर्ज व रीस्टोर करें"
                   >
                     <Upload className="w-3 h-3 text-amber-300" />
-                    <span>{isSyncingBackup ? 'रीस्टोर हो रहा है...' : 'रीस्टोर'}</span>
+                    <span>{isSyncingBackup ? 'रीस्टोर हो रहा...' : 'रीस्टोर'}</span>
                   </button>
                   <input
                     ref={backupJsonInputRef}
@@ -1813,6 +1985,57 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         अभी कोई स्लाइडर फोटो अपलोड नहीं है — होम पॉप-अप बंद रहेगा। ऊपर "सेटिंग्स सहेजें" क्लिक करना न भूलें।
                       </div>
                     )}
+                  </div>
+
+                  {/* Central Live Backend URL Connection (Bridges GitHub Pages & Central Express Server) */}
+                  <div className="bg-blue-50/70 p-4 rounded-2xl border border-blue-200 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Server className="w-4 h-4 text-blue-700" />
+                        <h4 className="text-xs font-black text-blue-950 uppercase tracking-wide">
+                          सेंट्रल लाइव सर्वर URL (Central Backend API for emoneyo.github.io)
+                        </h4>
+                      </div>
+                      <span
+                        className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
+                          backendStatus.connected
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : 'bg-amber-100 text-amber-800'
+                        }`}
+                      >
+                        {backendStatus.connected ? 'CONNECTED' : 'BROWSER-ONLY MODE'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-700 leading-relaxed">
+                      GitHub Pages (<span className="font-mono font-bold">emoneyo.github.io</span>) केवल स्टैटिक HTML होस्ट करता है। यदि आप अपना Node/Express बैकएंड किसी पब्लिक सर्वर (Render / Railway / Cloud Run Public / VPS) पर होस्ट करते हैं, तो उसका HTTPS URL यहाँ सहेजने से सभी मोबाइल और ब्राउज़र का डेटा एक ही लाइव डेटाबेस में सेव होगा।
+                    </p>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        type="url"
+                        placeholder="https://your-emoneyo-backend.onrender.com (वैकल्पिक)"
+                        value={remoteApiUrlInput}
+                        onChange={(e) => setRemoteApiUrlInput(e.target.value)}
+                        className="flex-1 px-3 py-2 rounded-xl border border-blue-300 bg-white text-xs font-mono"
+                      />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const saved = setRemoteApiBaseUrl(remoteApiUrlInput);
+                          setRemoteApiUrlInput(saved);
+                          await refreshConnectionStatus();
+                          await fetchAdminUsers();
+                          await fetchAuditLogsData(true);
+                          setBackupMsg(
+                            saved
+                              ? `✅ सेंट्रल सर्वर URL अपडेट: ${saved}`
+                              : '✅ सेंट्रल सर्वर URL साफ़ किया गया (डिफ़ॉल्ट होस्ट सक्रिय)।'
+                          );
+                        }}
+                        className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white font-black text-xs rounded-xl shrink-0"
+                      >
+                        URL कनेक्ट व टेस्ट करें
+                      </button>
+                    </div>
                   </div>
 
                   <button
@@ -3227,6 +3450,86 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               alt="Enlarged chat media"
               className="max-h-[85vh] max-w-full rounded-2xl object-contain shadow-2xl border border-white/20"
             />
+          </div>
+        </div>
+      )}
+
+      {/* 1-CLICK CROSS-SITE SYNC CODE MODAL */}
+      {syncModalMode && (
+        <div className="fixed inset-0 z-80 flex items-center justify-center p-3 bg-slate-950/85 backdrop-blur-xs">
+          <div className="bg-white rounded-3xl shadow-2xl max-w-lg w-full overflow-hidden border border-slate-200 animate-in zoom-in-95">
+            <div className="bg-gradient-to-r from-indigo-900 to-slate-900 px-5 py-3.5 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                {syncModalMode === 'export' ? (
+                  <Copy className="w-4 h-4 text-amber-300" />
+                ) : (
+                  <ClipboardPaste className="w-4 h-4 text-emerald-300" />
+                )}
+                <h3 className="font-black text-sm">
+                  {syncModalMode === 'export'
+                    ? 'सिंक कोड कॉपी करें (Export Snapshot)'
+                    : 'सिंक कोड पेस्ट कर मर्ज करें (Import Snapshot)'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSyncModalMode(null)}
+                className="p-1 rounded-full hover:bg-white/20 text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-5 space-y-3 text-xs">
+              <p className="text-slate-600 leading-relaxed">
+                {syncModalMode === 'export'
+                  ? `नीचे दिया गया कोड ${users.length} सदस्यों व ऑडिट लॉग्स का पूरा सुरक्षित स्नैपशॉट है। इसे कॉपी करके दूसरे ब्राउज़र या AI Studio Admin Panel में "सिंक कोड पेस्ट" बटन से तुरंत मर्ज करें:`
+                  : 'GitHub Pages या दूसरे डिवाइस के Admin Panel से कॉपी किया गया EMO-SYNC-V1 कोड (या JSON) नीचे पेस्ट करें। कोई भी पुराना डेटा डिलीट नहीं होगा:'}
+              </p>
+
+              <textarea
+                rows={5}
+                readOnly={syncModalMode === 'export'}
+                value={syncCodeText}
+                onChange={(e) => setSyncCodeText(e.target.value)}
+                placeholder="यहाँ EMO-SYNC-V1:... कोड पेस्ट करें"
+                className="w-full p-3 rounded-xl border border-slate-300 bg-slate-50 font-mono text-[11px] focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
+              />
+
+              <div className="flex flex-wrap justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSyncModalMode(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 font-bold"
+                >
+                  बंद करें
+                </button>
+                {syncModalMode === 'export' ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator?.clipboard?.writeText(syncCodeText).catch(() => {});
+                      setBackupMsg(`✅ ${users.length} यूज़र्स का सिंक कोड क्लिपबोर्ड में कॉपी हो गया!`);
+                      setSyncModalMode(null);
+                    }}
+                    className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-black flex items-center gap-1.5"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>पूरा कोड कॉपी करें</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={isImportingSyncCode || !syncCodeText.trim()}
+                    onClick={handleImportSyncCode}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-black flex items-center gap-1.5"
+                  >
+                    <ClipboardPaste className="w-3.5 h-3.5" />
+                    <span>{isImportingSyncCode ? 'मर्ज हो रहा...' : 'अभी मर्ज व सेव करें'}</span>
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
         </div>
       )}

@@ -43,7 +43,12 @@ import { UserGuidelineModal } from './components/UserGuidelineModal';
 import { LegalCompanyModal, PolicyTabType } from './components/LegalCompanyModal';
 import { HomeSliderPopup } from './components/HomeSliderPopup';
 import { SponsorJoinMemberModal } from './components/SponsorJoinMemberModal';
-import { api } from './services/api';
+import {
+  api,
+  resolveWebSocketUrl,
+  initRemoteApiFromUrl,
+  subscribeCrossTabSync,
+} from './services/api';
 
 const DEFAULT_FORCE_LOGOUT_WARNING =
   'आपका अकाउंट किसी नए डिवाइस पर लॉगिन होने के कारण इस डिवाइस से सुरक्षित रूप से लॉगआउट कर दिया गया है। यदि यह लॉगिन आपने ही किया है तो चिंता की कोई बात नहीं है; अन्यथा तुरंत अपना पासवर्ड बदलें। अपना पासवर्ड, OTP या PIN किसी के साथ साझा न करें — आधिकारिक टीम Admin या किसी भी अधिकारी या आधिकारिक HELP LINE पर भी नहीं। अपनी गोपनीयता अपने हाथ में सुरक्षित रखें।';
@@ -226,6 +231,8 @@ export default function App() {
 
   // Load public system settings and check URL referral params + active session on mount
   useEffect(() => {
+    initRemoteApiFromUrl();
+
     api.getSettings()
       .then((data) => {
         if (data.success && data.settings) {
@@ -326,28 +333,30 @@ export default function App() {
 
     let ws: WebSocket | null = null;
     try {
-      const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      ws = new WebSocket(`${wsProtocol}//${window.location.host}/ws`);
-      ws.onopen = () => {
-        ws?.send(
-          JSON.stringify({
-            type: 'auth',
-            memberId,
-            sessionId,
-            deviceId,
-          })
-        );
-      };
-      ws.onmessage = (event) => {
-        try {
-          const parsed = JSON.parse(event.data);
-          if (parsed?.type === 'force_logout') {
-            handleForceLoggedOut(parsed.message);
+      const wsUrl = resolveWebSocketUrl();
+      if (wsUrl) {
+        ws = new WebSocket(wsUrl);
+        ws.onopen = () => {
+          ws?.send(
+            JSON.stringify({
+              type: 'auth',
+              memberId,
+              sessionId,
+              deviceId,
+            })
+          );
+        };
+        ws.onmessage = (event) => {
+          try {
+            const parsed = JSON.parse(event.data);
+            if (parsed?.type === 'force_logout') {
+              handleForceLoggedOut(parsed.message);
+            }
+          } catch {
+            // ignore malformed packets
           }
-        } catch {
-          // ignore malformed packets
-        }
-      };
+        };
+      }
     } catch {
       // fallback polling handles environments without WS
     }
@@ -374,6 +383,29 @@ export default function App() {
         }
       }
     };
+  }, [currentUser?.memberId]);
+
+  // Real-time Cross-Tab Auto-Sync (settings + current user verification status across browser tabs)
+  useEffect(() => {
+    return subscribeCrossTabSync((reason) => {
+      if (reason === 'settings' || reason === 'storage') {
+        api.getSettings().then((res) => {
+          if (res?.success && res.settings) {
+            setSystemSettings((prev) => ({ ...prev, ...res.settings }));
+          }
+        }).catch(() => {});
+      }
+      if ((reason === 'users' || reason === 'storage') && currentUser?.memberId) {
+        api.getProfile(currentUser.memberId).then((res) => {
+          if (res?.success && res.user) {
+            setCurrentUser(res.user);
+            if (res.user.verificationStatus === 'rejected') {
+              setRejectionPopupUser(res.user);
+            }
+          }
+        }).catch(() => {});
+      }
+    });
   }, [currentUser?.memberId]);
 
   // Handle successful login
@@ -434,9 +466,16 @@ export default function App() {
     setIdCardModalOpen(true);
   };
 
-  // Handle logout: complete session purge and view reset
+  // Handle logout: clean server & client session purge and view reset
   const handleLogout = () => {
+    const loggedOutMemberId = currentUser?.memberId;
+    const savedSessionId = localStorage.getItem('emo_active_session_id') || currentUser?.activeSessionId;
+    const devId = localStorage.getItem('emo_device_id') || undefined;
+    if (loggedOutMemberId) {
+      api.logout(loggedOutMemberId, devId, savedSessionId).catch(() => {});
+    }
     setCurrentUser(null);
+    setRejectionPopupUser(null);
     localStorage.removeItem('emo_active_member_id');
     localStorage.removeItem('emo_active_session_id');
     setIdCardModalOpen(false);

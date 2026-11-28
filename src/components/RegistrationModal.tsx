@@ -19,7 +19,7 @@ import { PlanService, User, AvatarFrameType } from '../types';
 import { AvatarCropper } from './AvatarCropper';
 import { EmoLogo, EmoneyOSpan } from './EmoLogo';
 import { LiveAvatarFrame, ALL_AVATAR_FRAMES } from './LiveAvatarFrame';
-import { api } from '../services/api';
+import { api, normalizePhone, isValidTenDigitPhone } from '../services/api';
 import { readFileAsCompressedDataUrl } from '../utils/imageCompress';
 
 interface RegistrationModalProps {
@@ -81,6 +81,9 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string>('');
   const [copiedUpi, setCopiedUpi] = useState<boolean>(false);
+  const [phoneDuplicateError, setPhoneDuplicateError] = useState<string>('');
+  const [emailDuplicateError, setEmailDuplicateError] = useState<string>('');
+  const [isCheckingAvailability, setIsCheckingAvailability] = useState<boolean>(false);
 
   // Selected plan object
   const selectedPlan = services.find((s) => s.id === planId) || services[0];
@@ -172,6 +175,50 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
     paymentScreenshot,
     securityQuestion,
   ]);
+
+  // Live Cross-Device Phone & Email Uniqueness Check
+  useEffect(() => {
+    if (!isOpen) return;
+    const cleanPhone = normalizePhone(phone);
+    const cleanEmail = email.trim().toLowerCase();
+    const shouldCheckPhone = isValidTenDigitPhone(cleanPhone);
+    const shouldCheckEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail);
+
+    if (!shouldCheckPhone) setPhoneDuplicateError('');
+    if (!shouldCheckEmail) setEmailDuplicateError('');
+    if (!shouldCheckPhone && !shouldCheckEmail) return;
+
+    let cancelled = false;
+    setIsCheckingAvailability(true);
+    const timer = setTimeout(async () => {
+      try {
+        const res = await api.checkAvailability({
+          phone: shouldCheckPhone ? cleanPhone : undefined,
+          email: shouldCheckEmail ? cleanEmail : undefined,
+        });
+        if (cancelled) return;
+        setPhoneDuplicateError(
+          res.phoneExists
+            ? '⚠️ यह मोबाइल नंबर पहले से रजिस्टर्ड है! एक नंबर से केवल एक ही अकाउंट बनाया जा सकता है — कृपया लॉगिन करें।'
+            : ''
+        );
+        setEmailDuplicateError(
+          res.emailExists
+            ? '⚠️ यह ईमेल पहले से रजिस्टर्ड है! कृपया दूसरा ईमेल दर्ज करें या लॉगिन करें।'
+            : ''
+        );
+      } catch {
+        // fail open on transient network issue; backend also enforces on submit
+      } finally {
+        if (!cancelled) setIsCheckingAvailability(false);
+      }
+    }, 300);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [isOpen, phone, email]);
 
   const handleClearDraft = () => {
     api.clearSecureRegDraft();
@@ -292,7 +339,7 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
       const data = await api.register({
         name: name.trim(),
         email: email.trim().toLowerCase(),
-        phone: phone.trim(),
+        phone: normalizePhone(phone),
         password: password.trim(),
         paymentAddress: paymentAddress.trim(),
         accountHolderType,
@@ -311,6 +358,18 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
       if (data.success && data.user) {
         api.clearSecureRegDraft();
         draftLoadedRef.current = false;
+        setName('');
+        setEmail('');
+        setPhone('');
+        setPassword('');
+        setPaymentAddress('');
+        setUtrNumber('');
+        setPaymentScreenshot('');
+        setScreenshotPreview('');
+        setProfilePic('');
+        setSecurityAnswer('');
+        setPhoneDuplicateError('');
+        setEmailDuplicateError('');
         setDraftSavedAt('');
         setDraftRestoredNotice(false);
         onRegisterSuccess(data.user);
@@ -336,6 +395,18 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
     }
     if (!name.trim() || !email.trim() || !phone.trim() || !password.trim() || !paymentAddress.trim()) {
       setErrorMessage('कृपया सभी आवश्यक फ़ील्ड (*) ध्यानपूर्वक भरें।');
+      return;
+    }
+    if (!isValidTenDigitPhone(phone)) {
+      setErrorMessage('कृपया सही 10 अंकों का मोबाइल नंबर दर्ज करें।');
+      return;
+    }
+    if (phoneDuplicateError) {
+      setErrorMessage(phoneDuplicateError);
+      return;
+    }
+    if (emailDuplicateError) {
+      setErrorMessage(emailDuplicateError);
       return;
     }
     if (!securityAnswer.trim()) {
@@ -488,8 +559,15 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
                   placeholder="उदा. rahul@gmail.com"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs sm:text-sm font-medium focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
+                  className={`w-full px-3.5 py-2.5 rounded-xl border text-xs sm:text-sm font-medium focus:ring-2 focus:outline-hidden ${
+                    emailDuplicateError
+                      ? 'border-rose-500 bg-rose-50 focus:ring-rose-500'
+                      : 'border-slate-300 focus:ring-blue-500'
+                  }`}
                 />
+                {emailDuplicateError && (
+                  <p className="text-[11px] font-bold text-rose-600 mt-1">{emailDuplicateError}</p>
+                )}
               </div>
 
               <div>
@@ -499,12 +577,24 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
                 <input
                   type="tel"
                   required
-                  maxLength={10}
                   placeholder="10 अंकों का मोबाइल नंबर"
                   value={phone}
-                  onChange={(e) => setPhone(e.target.value.replace(/\D/g, ''))}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs sm:text-sm font-medium focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
+                  onChange={(e) => {
+                    const normalized = normalizePhone(e.target.value).replace(/\D/g, '').slice(0, 10);
+                    setPhone(normalized);
+                  }}
+                  className={`w-full px-3.5 py-2.5 rounded-xl border text-xs sm:text-sm font-medium focus:ring-2 focus:outline-hidden ${
+                    phoneDuplicateError
+                      ? 'border-rose-500 bg-rose-50 focus:ring-rose-500'
+                      : 'border-slate-300 focus:ring-blue-500'
+                  }`}
                 />
+                {phoneDuplicateError && (
+                  <p className="text-[11px] font-bold text-rose-600 mt-1">{phoneDuplicateError}</p>
+                )}
+                {!phoneDuplicateError && isCheckingAvailability && phone.length === 10 && (
+                  <p className="text-[10px] font-semibold text-blue-600 mt-1">नंबर जांच रहे हैं...</p>
+                )}
               </div>
 
               <div>
@@ -871,7 +961,7 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
           {/* Submit Button */}
           <button
             type="submit"
-            disabled={isSubmitting}
+            disabled={isSubmitting || Boolean(phoneDuplicateError) || Boolean(emailDuplicateError)}
             className="w-full py-3.5 px-6 rounded-2xl font-black text-sm text-white bg-gradient-to-r from-blue-600 via-blue-700 to-indigo-700 hover:from-blue-700 hover:to-indigo-800 shadow-xl shadow-blue-500/25 active:scale-98 transition-all disabled:opacity-50 flex items-center justify-center gap-2"
           >
             {isSubmitting ? (

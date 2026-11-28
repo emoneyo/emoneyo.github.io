@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { User, PlanService, AvatarFrameType } from '../types';
 import { ALL_AVATAR_FRAMES } from './LiveAvatarFrame';
-import { api } from '../services/api';
+import { api, normalizePhone, isValidTenDigitPhone } from '../services/api';
 import { readFileAsCompressedDataUrl } from '../utils/imageCompress';
 
 interface SponsorJoinMemberModalProps {
@@ -53,12 +53,44 @@ export const SponsorJoinMemberModal: React.FC<SponsorJoinMemberModalProps> = ({
   const [errorMsg, setErrorMsg] = useState('');
   const [createdMember, setCreatedMember] = useState<any>(null);
   const [copiedCreds, setCopiedCreds] = useState(false);
+  const [phoneDuplicateError, setPhoneDuplicateError] = useState('');
+  const [emailDuplicateError, setEmailDuplicateError] = useState('');
 
   const screenshotInputRef = useRef<HTMLInputElement | null>(null);
 
   React.useEffect(() => {
     if (preSelectedPlanId) setPlanId(preSelectedPlanId);
   }, [preSelectedPlanId, isOpen]);
+
+  React.useEffect(() => {
+    if (!isOpen) return;
+    const cleanPhone = normalizePhone(phone);
+    const cleanEmail = email.trim().toLowerCase();
+    const checkPhone = isValidTenDigitPhone(cleanPhone);
+    const checkEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail);
+    if (!checkPhone) setPhoneDuplicateError('');
+    if (!checkEmail) setEmailDuplicateError('');
+    if (!checkPhone && !checkEmail) return;
+
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const res = await api.checkAvailability({
+          phone: checkPhone ? cleanPhone : undefined,
+          email: checkEmail ? cleanEmail : undefined,
+        });
+        if (cancelled) return;
+        setPhoneDuplicateError(res.phoneExists ? '⚠️ यह मोबाइल नंबर पहले से रजिस्टर्ड है!' : '');
+        setEmailDuplicateError(res.emailExists ? '⚠️ यह ईमेल पहले से रजिस्टर्ड है!' : '');
+      } catch {
+        // ignore transient errors
+      }
+    }, 300);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [isOpen, phone, email]);
 
   if (!isOpen) return null;
 
@@ -86,6 +118,14 @@ export const SponsorJoinMemberModal: React.FC<SponsorJoinMemberModalProps> = ({
       setErrorMsg('कृपया नाम, ईमेल, मोबाइल और UPI पता दर्ज करें।');
       return;
     }
+    if (!isValidTenDigitPhone(phone)) {
+      setErrorMsg('कृपया सही 10 अंकों का मोबाइल नंबर दर्ज करें।');
+      return;
+    }
+    if (phoneDuplicateError || emailDuplicateError) {
+      setErrorMsg(phoneDuplicateError || emailDuplicateError);
+      return;
+    }
     if (password.trim().length < 6) {
       setErrorMsg('अस्थायी पासवर्ड कम से कम 6 अक्षरों का होना चाहिए।');
       return;
@@ -97,7 +137,7 @@ export const SponsorJoinMemberModal: React.FC<SponsorJoinMemberModalProps> = ({
         sponsorMemberId: sponsor.memberId,
         name: name.trim(),
         email: email.trim().toLowerCase(),
-        phone: phone.trim(),
+        phone: normalizePhone(phone),
         password: password.trim(),
         paymentAddress: paymentAddress.trim(),
         accountHolderType,
@@ -277,8 +317,13 @@ export const SponsorJoinMemberModal: React.FC<SponsorJoinMemberModalProps> = ({
                     placeholder="amit@gmail.com"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold"
+                    className={`w-full px-3 py-2 rounded-xl border text-xs font-semibold ${
+                      emailDuplicateError ? 'border-rose-500 bg-rose-50' : 'border-slate-300'
+                    }`}
                   />
+                  {emailDuplicateError && (
+                    <p className="text-[10px] font-bold text-rose-600 mt-1">{emailDuplicateError}</p>
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">मोबाइल नंबर *</label>
@@ -287,9 +332,14 @@ export const SponsorJoinMemberModal: React.FC<SponsorJoinMemberModalProps> = ({
                     required
                     placeholder="10 अंकों का नंबर"
                     value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold"
+                    onChange={(e) => setPhone(normalizePhone(e.target.value).replace(/\D/g, '').slice(0, 10))}
+                    className={`w-full px-3 py-2 rounded-xl border text-xs font-semibold ${
+                      phoneDuplicateError ? 'border-rose-500 bg-rose-50' : 'border-slate-300'
+                    }`}
                   />
+                  {phoneDuplicateError && (
+                    <p className="text-[10px] font-bold text-rose-600 mt-1">{phoneDuplicateError}</p>
+                  )}
                 </div>
               </div>
 
@@ -407,7 +457,7 @@ export const SponsorJoinMemberModal: React.FC<SponsorJoinMemberModalProps> = ({
                 </button>
                 <button
                   type="submit"
-                  disabled={isSubmitting}
+                  disabled={isSubmitting || Boolean(phoneDuplicateError) || Boolean(emailDuplicateError)}
                   className="flex-1 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-700 hover:to-teal-800 text-white font-black text-xs rounded-xl shadow-md disabled:opacity-50"
                 >
                   {isSubmitting ? 'मेंबर जोड़ा जा रहा है...' : 'मेंबर रजिस्टर करें'}

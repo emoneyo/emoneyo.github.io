@@ -9,9 +9,24 @@ import { WebSocketServer, WebSocket } from 'ws';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = 3000;
-const DATA_FILE = path.resolve(__dirname, 'server-data.json');
-const VAULTS_ROOT = path.resolve(__dirname, 'server-vaults');
+const PORT = Number(process.env.PORT) || 3000;
+const DATA_ROOT = process.env.EMO_DATA_DIR ? path.resolve(process.env.EMO_DATA_DIR) : __dirname;
+if (!fs.existsSync(DATA_ROOT)) {
+  fs.mkdirSync(DATA_ROOT, { recursive: true });
+}
+const DATA_FILE = path.resolve(DATA_ROOT, 'server-data.json');
+const VAULTS_ROOT = path.resolve(DATA_ROOT, 'server-vaults');
+
+function normalizePhone(raw: string): string {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (digits.length === 12 && digits.startsWith('91')) return digits.slice(2);
+  if (digits.length === 11 && digits.startsWith('0')) return digits.slice(1);
+  return digits;
+}
+
+function isValidTenDigitPhone(raw: string): boolean {
+  return /^\d{10}$/.test(normalizePhone(raw));
+}
 
 function sanitizeMemberIdForPath(memberId: string): string | null {
   const clean = String(memberId || '').trim().toUpperCase();
@@ -97,7 +112,9 @@ function rehydrateMissingUsersFromVaults(users: UserRecord[]): boolean {
   let added = false;
   try {
     if (!fs.existsSync(VAULTS_ROOT)) return false;
-    const dirs = fs.readdirSync(VAULTS_ROOT, { withFileTypes: true }).filter((d) => d.isDirectory());
+    const dirs = fs
+      .readdirSync(VAULTS_ROOT, { withFileTypes: true })
+      .filter((d) => d.isDirectory() && !d.name.startsWith('_'));
     const existingIds = new Set(users.map((u) => String(u.memberId || '').toUpperCase()));
     for (const dir of dirs) {
       const upperId = dir.name.toUpperCase();
@@ -786,8 +803,60 @@ async function startServer() {
     });
   });
 
+  const allowedOrigins = new Set<string>([
+    'https://emoneyo.github.io',
+    'http://localhost:3000',
+    'http://127.0.0.1:3000',
+  ]);
+  if (process.env.APP_URL) {
+    try {
+      allowedOrigins.add(new URL(process.env.APP_URL).origin);
+    } catch {
+      // ignore invalid APP_URL
+    }
+  }
+  if (process.env.ALLOWED_CORS_ORIGINS) {
+    process.env.ALLOWED_CORS_ORIGINS.split(',').forEach((o) => {
+      const clean = o.trim();
+      if (clean) allowedOrigins.add(clean);
+    });
+  }
+
+  app.use((req: Request, res: Response, next) => {
+    const origin = req.headers.origin;
+    if (origin) {
+      const isAllowed =
+        allowedOrigins.has(origin) ||
+        /^https:\/\/[a-z0-9-]+\.run\.app$/i.test(origin) ||
+        /^https:\/\/[a-z0-9-]+\.github\.io$/i.test(origin);
+      if (isAllowed) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+      }
+      if (req.method === 'OPTIONS') {
+        return res.status(isAllowed ? 204 : 403).end();
+      }
+    }
+    next();
+  });
+
   app.use(express.json({ limit: '30mb' }));
   app.use(express.urlencoded({ extended: true, limit: '30mb' }));
+
+  // ==================== HEALTH CHECK ====================
+  app.get('/api/health', (req: Request, res: Response) => {
+    const db = readDb();
+    res.json({
+      success: true,
+      mode: 'live_express_server',
+      timestamp: new Date().toISOString(),
+      usersCount: db.users.length,
+      auditLogsCount: (db.auditLogs || []).length,
+      host: req.headers.host || '',
+    });
+  });
 
   // ==================== SETTINGS & ADMIN LOGIN ====================
   app.get('/api/settings', (_req: Request, res: Response) => {
@@ -922,7 +991,14 @@ async function startServer() {
 
       const db = readDb();
       const normalizedEmail = email.trim().toLowerCase();
-      const normalizedPhone = phone.trim();
+      const normalizedPhone = normalizePhone(phone);
+
+      if (!isValidTenDigitPhone(normalizedPhone)) {
+        return res.status(400).json({
+          success: false,
+          message: 'कृपया सही 10 अंकों का मोबाइल नंबर दर्ज करें।',
+        });
+      }
 
       if (db.users.some((u) => u.email.trim().toLowerCase() === normalizedEmail)) {
         appendAuditLog(db, {
@@ -942,7 +1018,7 @@ async function startServer() {
         });
       }
 
-      if (db.users.some((u) => u.phone.trim() === normalizedPhone)) {
+      if (db.users.some((u) => normalizePhone(u.phone) === normalizedPhone)) {
         appendAuditLog(db, {
           eventType: 'registration',
           status: 'failed',
@@ -956,7 +1032,7 @@ async function startServer() {
         writeDb(db);
         return res.status(400).json({
           success: false,
-          message: 'यह मोबाइल नंबर पहले से रजिस्टर्ड है। कृपया दूसरा नंबर उपयोग करें या लॉगिन करें।',
+          message: 'यह मोबाइल नंबर पहले से रजिस्टर्ड है! एक नंबर से केवल एक बार रजिस्ट्रेशन मान्य है। कृपया अपनी पुरानी आईडी से लॉगिन करें।',
         });
       }
 
@@ -1130,13 +1206,16 @@ async function startServer() {
       }
 
       const normalizedEmail = email.trim().toLowerCase();
-      const normalizedPhone = phone.trim();
+      const normalizedPhone = normalizePhone(phone);
 
+      if (!isValidTenDigitPhone(normalizedPhone)) {
+        return res.status(400).json({ success: false, message: 'कृपया सही 10 अंकों का मोबाइल नंबर दर्ज करें।' });
+      }
       if (db.users.some((u) => u.email.trim().toLowerCase() === normalizedEmail)) {
         return res.status(400).json({ success: false, message: 'यह ईमेल पहले से रजिस्टर्ड है।' });
       }
-      if (db.users.some((u) => u.phone.trim() === normalizedPhone)) {
-        return res.status(400).json({ success: false, message: 'यह मोबाइल नंबर पहले से रजिस्टर्ड है।' });
+      if (db.users.some((u) => normalizePhone(u.phone) === normalizedPhone)) {
+        return res.status(400).json({ success: false, message: 'यह मोबाइल नंबर पहले से रजिस्टर्ड है। एक नंबर से केवल 1 बार रजिस्ट्रेशन मान्य है।' });
       }
 
       const plan = db.settings.services.find((s) => s.id === planId) || db.settings.services[0];
@@ -1240,6 +1319,34 @@ async function startServer() {
     }
   });
 
+  // ==================== LIVE PHONE & EMAIL AVAILABILITY GUARD ====================
+  app.get('/api/auth/check-availability', (req: Request, res: Response) => {
+    const db = readDb();
+    const rawPhone = String(req.query.phone || '').trim();
+    const rawEmail = String(req.query.email || '').trim().toLowerCase();
+    const excludeMemberId = String(req.query.excludeMemberId || '').trim().toUpperCase();
+
+    const normPhone = normalizePhone(rawPhone);
+    const phoneExists = isValidTenDigitPhone(normPhone)
+      ? db.users.some(
+          (u) =>
+            u.memberId.toUpperCase() !== excludeMemberId &&
+            normalizePhone(u.phone) === normPhone
+        )
+      : false;
+
+    const emailExists =
+      rawEmail && rawEmail.includes('@')
+        ? db.users.some(
+            (u) =>
+              u.memberId.toUpperCase() !== excludeMemberId &&
+              u.email.trim().toLowerCase() === rawEmail
+          )
+        : false;
+
+    res.json({ success: true, phoneExists, emailExists, hasServer: true });
+  });
+
   // ==================== LOGIN WITH SINGLE-DEVICE FORCE-LOGOUT ====================
   app.post('/api/auth/login', (req: Request, res: Response) => {
     try {
@@ -1250,13 +1357,15 @@ async function startServer() {
 
       const db = readDb();
       const cleanIdent = identifier.trim().toLowerCase().replace(/^@/, '');
+      const cleanPhoneIdent = normalizePhone(identifier);
 
       const user = db.users.find(
         (u) =>
           u.memberId.toLowerCase() === cleanIdent ||
           (u.username && u.username.toLowerCase() === cleanIdent) ||
           u.email.toLowerCase() === cleanIdent ||
-          u.phone === identifier.trim()
+          u.phone === identifier.trim() ||
+          (isValidTenDigitPhone(cleanPhoneIdent) && normalizePhone(u.phone) === cleanPhoneIdent)
       );
 
       if (!user) {
@@ -1383,6 +1492,39 @@ async function startServer() {
     res.json({ valid: true, user: sanitizeUser(user) });
   });
 
+  // Clean Logout (clears activeSessionId on server so user can cleanly re-login on any device)
+  app.post('/api/auth/logout', (req: Request, res: Response) => {
+    try {
+      const { memberId, deviceId, sessionId } = req.body || {};
+      if (!memberId) return res.json({ success: true });
+      const db = readDb();
+      const user = db.users.find((u) => u.memberId.toUpperCase() === String(memberId).trim().toUpperCase());
+      if (user) {
+        if (!sessionId || !user.activeSessionId || user.activeSessionId === sessionId) {
+          user.activeSessionId = '';
+        }
+        if (deviceId && Array.isArray(user.activeDevices)) {
+          user.activeDevices.forEach((d) => {
+            if (d.deviceId === deviceId) d.isCurrent = false;
+          });
+        }
+        appendAuditLog(db, {
+          eventType: 'login',
+          status: 'success',
+          memberId: user.memberId,
+          memberName: user.name,
+          reason: 'यूजर ने सेशन से सुरक्षित लॉगआउट किया',
+          source: 'server',
+        });
+        writeDb(db);
+        writeSeparatedMemberVaults(user);
+      }
+      res.json({ success: true });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message });
+    }
+  });
+
   // Mandatory First-Login Password Update (for Sponsor-Joined Members)
   app.post('/api/auth/force-update-password', (req: Request, res: Response) => {
     try {
@@ -1469,8 +1611,9 @@ async function startServer() {
         return res.status(400).json({ success: false, message: 'कृपया रजिस्टर्ड मोबाइल नंबर, ईमेल और सुरक्षा उत्तर दर्ज करें।' });
       }
       const db = readDb();
+      const normInputPhone = normalizePhone(phone);
       const user = db.users.find(
-        (u) => u.phone.trim() === phone.trim() && u.email.trim().toLowerCase() === email.trim().toLowerCase()
+        (u) => normalizePhone(u.phone) === normInputPhone && u.email.trim().toLowerCase() === email.trim().toLowerCase()
       );
       if (!user) {
         return res.status(404).json({ success: false, message: 'इस मोबाइल नंबर और ईमेल से कोई पंजीकृत सदस्य नहीं मिला।' });
@@ -1505,8 +1648,9 @@ async function startServer() {
         if (!phone || !email || !joiningDate) {
           return res.status(400).json({ success: false, message: 'कृपया मोबाइल नंबर, ईमेल और जॉइनिंग तारीख दर्ज करें।' });
         }
+        const normInputPhone = normalizePhone(phone);
         const user = db.users.find(
-          (u) => u.phone.trim() === phone.trim() && u.email.trim().toLowerCase() === email.trim().toLowerCase()
+          (u) => normalizePhone(u.phone) === normInputPhone && u.email.trim().toLowerCase() === email.trim().toLowerCase()
         );
         if (!user) return res.status(404).json({ success: false, message: 'कोई अकाउंट नहीं मिला।' });
 
@@ -1532,12 +1676,14 @@ async function startServer() {
           return res.status(400).json({ success: false, message: 'कृपया यूजर आईडी और सुरक्षा उत्तर दर्ज करें।' });
         }
         const cleanIdent = identifier.trim().toLowerCase().replace(/^@/, '');
+        const cleanPhoneIdent = normalizePhone(identifier);
         const user = db.users.find(
           (u) =>
             u.memberId.toLowerCase() === cleanIdent ||
             (u.username && u.username.toLowerCase() === cleanIdent) ||
             u.email.toLowerCase() === cleanIdent ||
-            u.phone.trim() === identifier.trim()
+            u.phone.trim() === identifier.trim() ||
+            (isValidTenDigitPhone(cleanPhoneIdent) && normalizePhone(u.phone) === cleanPhoneIdent)
         );
         if (!user) return res.status(404).json({ success: false, message: 'कोई अकाउंट नहीं मिला।' });
 
@@ -1662,12 +1808,23 @@ async function startServer() {
         user.coverTheme = coverTheme;
       }
       if (email && email.trim().toLowerCase() !== user.email) {
-        recordEdit('email', user.email, email.trim().toLowerCase());
-        user.email = email.trim().toLowerCase();
+        const nextEmail = email.trim().toLowerCase();
+        if (db.users.some((u) => u.memberId !== user.memberId && u.email.trim().toLowerCase() === nextEmail)) {
+          return res.status(400).json({ success: false, message: 'यह ईमेल पहले से किसी अन्य सदस्य द्वारा उपयोग में है।' });
+        }
+        recordEdit('email', user.email, nextEmail);
+        user.email = nextEmail;
       }
-      if (phone && phone.trim() !== user.phone) {
-        recordEdit('phone', user.phone, phone.trim());
-        user.phone = phone.trim();
+      if (phone && normalizePhone(phone) !== normalizePhone(user.phone)) {
+        const nextPhone = normalizePhone(phone);
+        if (!isValidTenDigitPhone(nextPhone)) {
+          return res.status(400).json({ success: false, message: 'कृपया मान्य 10 अंकों का मोबाइल नंबर दर्ज करें।' });
+        }
+        if (db.users.some((u) => u.memberId !== user.memberId && normalizePhone(u.phone) === nextPhone)) {
+          return res.status(400).json({ success: false, message: 'यह मोबाइल नंबर पहले से किसी अन्य सदस्य के पास रजिस्टर्ड है।' });
+        }
+        recordEdit('phone', user.phone, nextPhone);
+        user.phone = nextPhone;
       }
       if (paymentAddress && paymentAddress.trim() !== user.paymentAddress) {
         recordEdit('paymentAddress', user.paymentAddress, paymentAddress.trim());
@@ -2786,7 +2943,13 @@ async function startServer() {
         for (const inc of incomingUsers) {
           if (!inc || !inc.memberId) continue;
           const cleanId = String(inc.memberId).trim().toUpperCase();
-          const idx = db.users.findIndex((u) => u.memberId.toUpperCase() === cleanId);
+          const incPhone = normalizePhone(inc.phone || '');
+          const incEmail = String(inc.email || '').trim().toLowerCase();
+          const idx = db.users.findIndex(
+            (u) =>
+              u.memberId.toUpperCase() === cleanId ||
+              (isValidTenDigitPhone(incPhone) && normalizePhone(u.phone) === incPhone && u.email.trim().toLowerCase() === incEmail)
+          );
           if (idx === -1) {
             const newRec: UserRecord = {
               ...inc,
@@ -3052,12 +3215,20 @@ async function startServer() {
     }
   });
 
-  // Vite development middleware
-  const vite = await createViteServer({
-    server: { middlewareMode: true },
-    appType: 'spa',
-  });
-  app.use(vite.middlewares);
+  const distDir = path.resolve(__dirname, 'dist');
+  if (process.env.NODE_ENV === 'production' && fs.existsSync(path.join(distDir, 'index.html'))) {
+    app.use(express.static(distDir));
+    app.get('*', (_req: Request, res: Response) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  } else {
+    // Vite development middleware
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  }
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`EMO Platform Server + WebSocket running on http://0.0.0.0:${PORT}`);
