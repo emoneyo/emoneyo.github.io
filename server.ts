@@ -1430,10 +1430,14 @@ async function startServer() {
         sponsor: {
           memberId: 'EMO10ADMIN01',
           username: admin?.username || 'vikas_admin',
-          name: 'EmoneyO Official Head Office',
+          name: admin?.name || 'EmoneyO Official Head Office',
           status: 'approved',
-          planName: 'Platform Official',
+          planId: 'official',
+          planName: 'Platform Official (Head Office)',
+          planAmount: admin?.planAmount || 1000,
           profilePic: admin?.profilePic || '',
+          avatarFrame: admin?.avatarFrame || 'royal_gold_wings',
+          registrationDate: admin?.registrationDate || '2025-01-01T00:00:00.000Z',
         },
       });
     }
@@ -1446,7 +1450,7 @@ async function startServer() {
     if (!found) {
       return res.status(404).json({
         success: false,
-        message: 'यह स्पॉन्सर आईडी मान्य नहीं है। कृपया सही स्पॉन्सर आईडी दर्ज करें या हेड ऑफिस आईडी का उपयोग करें।',
+        message: 'यह स्पॉन्सर आईडी मान्य नहीं है। कृपया सही स्पॉन्सर आईडी दर्ज करें या खुद रजिस्टर करके अपना आईडी कार्ड बनाएं।',
       });
     }
 
@@ -1457,9 +1461,12 @@ async function startServer() {
         username: found.username,
         name: found.name,
         status: found.verificationStatus,
-        planName: found.planName,
+        planId: found.planId || 'normal_10',
+        planName: found.planName || 'EmoneyO Normal Starter (₹10)',
+        planAmount: found.planAmount ?? 10,
         profilePic: found.profilePic || '',
         avatarFrame: found.avatarFrame || 'royal_gold_wings',
+        registrationDate: found.registrationDate,
         phone: found.privacySettings?.hidePhone ? '********' : found.phone,
       },
     });

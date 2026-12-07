@@ -1061,26 +1061,40 @@ export const api = {
           memberId: 'EMO10ADMIN01',
           name: 'EmoneyO Official Head Office',
           status: 'approved',
-          planName: 'Platform Official',
+          planId: 'official',
+          planName: 'Platform Official (Head Office)',
+          planAmount: 1000,
+          avatarFrame: 'royal_gold_wings',
         },
       };
     }
 
     const users = getLocalUsers();
-    const found = users.find((u) => u.memberId.toUpperCase() === trimmed);
+    const cleanHandle = trimmed.replace(/^@/, '');
+    const found = users.find(
+      (u) =>
+        u.memberId.toUpperCase() === trimmed ||
+        (u.username && u.username.toUpperCase() === cleanHandle)
+    );
     if (!found) {
       return {
         success: false,
-        message: 'यह स्पॉन्सर आईडी मान्य नहीं है। कृपया सही स्पॉन्सर आईडी दर्ज करें या हेड ऑफिस आईडी का उपयोग करें।',
+        message: 'यह स्पॉन्सर आईडी मान्य नहीं है। कृपया सही स्पॉन्सर आईडी दर्ज करें या खुद रजिस्टर करके अपना आईडी कार्ड बनाएं।',
       };
     }
     return {
       success: true,
       sponsor: {
         memberId: found.memberId,
+        username: found.username,
         name: found.name,
         status: found.verificationStatus,
-        planName: found.planName,
+        planId: found.planId || 'normal_10',
+        planName: found.planName || 'EmoneyO Normal Starter (₹10)',
+        planAmount: found.planAmount ?? 10,
+        profilePic: found.profilePic || '',
+        avatarFrame: found.avatarFrame || 'royal_gold_wings',
+        registrationDate: found.registrationDate,
         phone: found.privacySettings?.hidePhone ? '********' : found.phone,
       },
     };

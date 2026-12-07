@@ -1,73 +1,181 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import QRCode from 'qrcode';
 import {
   Copy,
   Check,
   Download,
   RotateCw,
-  Flame,
-  Droplets,
   Crown,
   ShieldCheck,
-  Sparkles,
   Phone,
   Mail,
-  Share2,
   Lock,
-  ExternalLink,
   MessageCircle,
-  HelpCircle,
-  Eye,
-  EyeOff,
-  Sliders,
   X,
   CreditCard,
   UserCheck,
   UserPlus,
   ArrowRight,
   Search,
+  Sparkles,
+  LogIn,
+  MapPin,
+  ArrowLeft,
+  BadgeCheck,
+  Loader2,
+  AlertCircle,
 } from 'lucide-react';
 import { User, AvatarFrameType } from '../types';
 import { EmoLogo, EmoneyOSpan } from './EmoLogo';
 import { LiveAvatarFrame, ALL_AVATAR_FRAMES } from './LiveAvatarFrame';
 import { api, buildReferralLink } from '../services/api';
+import {
+  getIdCardPlanTheme,
+  IdCardPlanTheme,
+  PLATFORM_OFFICE_DETAILS,
+  PUBLIC_PLAN_THEME_LIST,
+} from '../utils/idCardThemes';
 
 interface DigitalIdCardProps {
   user: User | null;
+  /** Sponsor ID if visitor arrived via referral link (?ref=...) */
+  referralSponsorId?: string | null;
+  /** Default view mode when rendered in modal */
+  initialMode?: 'owner' | 'sponsor';
   isOwner?: boolean;
-  onOpenRegister?: () => void;
+  isModal?: boolean;
+  helplineEmail?: string;
+  onOpenRegister?: (planId?: string, sponsorId?: string) => void;
   onOpenLogin?: () => void;
   onSelectSponsor?: (sponsorId: string) => void;
+  onSponsorFound?: (sponsorId: string) => void;
   onUpdateUser?: (updated: User) => void;
+}
+
+function buildMaskedSponsorUser(raw: any): User {
+  const rawPhone = String(raw.phone || '');
+  const maskedPhone =
+    !rawPhone || rawPhone.includes('*')
+      ? '+91 ******'
+      : rawPhone.length > 4
+      ? `+91 ******${rawPhone.slice(-4)}`
+      : '+91 ******';
+
+  const memberId = String(raw.memberId || '').trim().toUpperCase();
+  const planId =
+    raw.planId ||
+    (memberId === 'EMO10ADMIN01' ? 'official' : 'normal_10');
+  const planAmount =
+    typeof raw.planAmount === 'number'
+      ? raw.planAmount
+      : memberId === 'EMO10ADMIN01'
+      ? 1000
+      : 10;
+  const planName =
+    raw.planName ||
+    (memberId === 'EMO10ADMIN01'
+      ? 'Platform Official (Head Office)'
+      : `EmoneyO Plan (₹${planAmount})`);
+
+  const theme = getIdCardPlanTheme({ memberId, planId, planName, planAmount });
+
+  return {
+    memberId,
+    username: raw.username,
+    name: raw.name || 'EmoneyO Sponsor',
+    planId,
+    planName,
+    planAmount,
+    phone: maskedPhone,
+    paymentAddress: '****@upi',
+    email: 's***@emoneyo.online',
+    verificationStatus: (raw.status as User['verificationStatus']) || 'approved',
+    canShareReferral: true,
+    registrationDate: raw.registrationDate || new Date().toISOString(),
+    privacySettings: {
+      hidePhone: true,
+      hidePayment: true,
+      hideEmail: true,
+      hideSponsor: true,
+    },
+    avatarFrame: (raw.avatarFrame as AvatarFrameType) || theme.defaultFrame,
+    profilePic: raw.profilePic || '',
+    accountHolderType: 'self',
+    sponsorId: memberId === 'EMO10ADMIN01' ? 'SYSTEM' : 'EMO***01',
+    sponsorName: 'EmoneyO Official',
+    personalQrLink: buildReferralLink(memberId),
+  };
+}
+
+function safeCopyText(text: string): Promise<void> {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    return navigator.clipboard.writeText(text).catch(() => {
+      fallbackCopy(text);
+    });
+  }
+  fallbackCopy(text);
+  return Promise.resolve();
+}
+
+function fallbackCopy(text: string) {
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.style.position = 'fixed';
+  textarea.style.opacity = '0';
+  document.body.appendChild(textarea);
+  textarea.focus();
+  textarea.select();
+  try {
+    document.execCommand('copy');
+  } catch {
+    // ignore
+  }
+  document.body.removeChild(textarea);
 }
 
 export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
   user,
+  referralSponsorId,
+  initialMode,
   isOwner = true,
+  isModal = false,
+  helplineEmail = PLATFORM_OFFICE_DETAILS.defaultEmail,
   onOpenRegister,
   onOpenLogin,
   onSelectSponsor,
+  onSponsorFound,
   onUpdateUser,
 }) => {
+  // For logged-in users: toggle between 'owner' (their card) and 'sponsor' (their sponsor's card)
+  const [activeTab, setActiveTab] = useState<'owner' | 'sponsor'>(() => {
+    if (!user) return 'sponsor';
+    return initialMode || 'owner';
+  });
+
+  // Card flip & copy states
   const [isFlipped, setIsFlipped] = useState<boolean>(false);
-  const [copied, setCopied] = useState<boolean>(false);
-  const [selectedFrame, setSelectedFrame] = useState<AvatarFrameType>(
-    (user?.avatarFrame as AvatarFrameType) || 'rainbow_vortex'
-  );
+  const [copiedId, setCopiedId] = useState<boolean>(false);
+  const [copiedLink, setCopiedLink] = useState<boolean>(false);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [isDownloading, setIsDownloading] = useState<boolean>(false);
-  const [searchSponsorInput, setSearchSponsorInput] = useState<string>('');
-  const [searchError, setSearchError] = useState<string>('');
-  const [guestSponsor, setGuestSponsor] = useState<any>(null);
-  const [isSearching, setIsSearching] = useState<boolean>(false);
 
-  // Searched Sponsor Popup Window Modal State
-  const [searchedSponsor, setSearchedSponsor] = useState<User | null>(null);
-  const [isSponsorModalOpen, setIsSponsorModalOpen] = useState<boolean>(false);
-  const [sponsorCardFlipped, setSponsorCardFlipped] = useState<boolean>(false);
-  const [sponsorQrDataUrl, setSponsorQrDataUrl] = useState<string>('');
-  const [sponsorCopiedLink, setSponsorCopiedLink] = useState<boolean>(false);
-  const [sponsorCopiedId, setSponsorCopiedId] = useState<boolean>(false);
+  // Sponsor lookup & loaded sponsor state
+  const [sponsorCard, setSponsorCard] = useState<User | null>(null);
+  const [isLoadingSponsor, setIsLoadingSponsor] = useState<boolean>(false);
+  const [searchInput, setSearchInput] = useState<string>('');
+  const [searchError, setSearchError] = useState<string>('');
+  const [showChangeSponsorForm, setShowChangeSponsorForm] = useState<boolean>(false);
+
+  // Guest plan preview selector (when guest visits without a sponsor)
+  const [previewPlanTheme, setPreviewPlanTheme] = useState<IdCardPlanTheme>(
+    PUBLIC_PLAN_THEME_LIST[2] // Highlight ₹100 Pro by default
+  );
+
+  // Owner's selected 3D avatar frame
+  const ownerTheme = user ? getIdCardPlanTheme(user) : null;
+  const [selectedFrame, setSelectedFrame] = useState<AvatarFrameType>(
+    (user?.avatarFrame as AvatarFrameType) || ownerTheme?.defaultFrame || 'rainbow_vortex'
+  );
 
   // Privacy Settings Panel State (Masked by default)
   const [showPrivacyPanel, setShowPrivacyPanel] = useState<boolean>(false);
@@ -80,14 +188,16 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
   const [isSavingPrivacy, setIsSavingPrivacy] = useState<boolean>(false);
   const [privacySuccessMsg, setPrivacySuccessMsg] = useState<string>('');
 
-  const cardRef = useRef<HTMLDivElement | null>(null);
+  // Keep activeTab in sync when auth state or initialMode changes
+  useEffect(() => {
+    if (!user) {
+      setActiveTab('sponsor');
+    } else if (initialMode) {
+      setActiveTab(initialMode);
+    }
+  }, [user?.memberId, initialMode]);
 
-  // Active user data (either logged in user or searched guest sponsor)
-  const displayUser = user || guestSponsor;
-  // Strict Owner verification: Only the actual member who owns this card is the owner
-  const isActualOwner = Boolean(user && displayUser && user.memberId === displayUser.memberId && isOwner);
-
-  // Sync privacy state with user object
+  // Sync owner's privacy toggles & frame
   useEffect(() => {
     if (user?.privacySettings) {
       setPrivacyToggles({
@@ -97,288 +207,273 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
         hideSponsor: user.privacySettings.hideSponsor ?? true,
       });
     }
-  }, [user]);
-
-  // Generate QR Code
-  useEffect(() => {
-    if (!displayUser) return;
-    const refUrl = displayUser.personalQrLink || buildReferralLink(displayUser.memberId);
-    QRCode.toDataURL(refUrl, {
-      width: 140,
-      margin: 1,
-      color: {
-        dark: '#0f172a',
-        light: '#ffffff',
-      },
-    })
-      .then((url) => setQrDataUrl(url))
-      .catch((err) => console.error('QR code error:', err));
-  }, [displayUser]);
-
-  // Sync frame with user setting if user changes
-  useEffect(() => {
     if (user?.avatarFrame) {
       setSelectedFrame(user.avatarFrame);
+    } else if (user) {
+      setSelectedFrame(getIdCardPlanTheme(user).defaultFrame);
     }
   }, [user]);
 
-  const copyToClipboard = (text: string) => {
-    navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
+  const loadSponsorById = useCallback(
+    async (rawId: string, silentError = false): Promise<boolean> => {
+      const term = rawId.trim().toUpperCase();
+      if (!term) {
+        if (!silentError) setSearchError('कृपया सही स्पॉन्सर आईडी दर्ज करें।');
+        return false;
+      }
+      setIsLoadingSponsor(true);
+      setSearchError('');
+      try {
+        const res = await api.checkSponsor(term);
+        if (res.success && res.sponsor) {
+          const masked = buildMaskedSponsorUser(res.sponsor);
+          setSponsorCard(masked);
+          setIsFlipped(false);
+          setShowChangeSponsorForm(false);
+          setSearchInput('');
+          if (onSponsorFound) {
+            onSponsorFound(masked.memberId);
+          }
+          return true;
+        }
+        if (!silentError) {
+          setSearchError(
+            res.message ||
+              'यह स्पॉन्सर आईडी नहीं मिली। कृपया सही आईडी जांचें या नीचे से खुद रजिस्टर करें।'
+          );
+        }
+        return false;
+      } catch {
+        if (!silentError) {
+          setSearchError('स्पॉन्सर कार्ड लोड करने में समस्या आई। कृपया पुनः प्रयास करें।');
+        }
+        return false;
+      } finally {
+        setIsLoadingSponsor(false);
+      }
+    },
+    [onSponsorFound]
+  );
 
-  // Masking helpers: STRICTLY MASKED for any non-owner / searched sponsor
-  const getMaskedPhone = (phone?: string) => {
-    if (!phone) return '********';
-    // If not owner, ALWAYS mask strictly by default
-    if (!isActualOwner) {
-      return phone.length > 4 ? `+91 ******${phone.slice(-4)}` : '******45';
+  // Auto-load referral sponsor for guests who arrived via ?ref=...
+  useEffect(() => {
+    if (!user && referralSponsorId && referralSponsorId.trim()) {
+      const cleanRef = referralSponsorId.trim().toUpperCase();
+      if (!sponsorCard || sponsorCard.memberId.toUpperCase() !== cleanRef) {
+        void loadSponsorById(cleanRef, true);
+      }
     }
-    // If owner, check owner's preference (default is masked)
-    if (!privacyToggles.hidePhone) return phone;
-    return phone.length > 4 ? `+91 ******${phone.slice(-4)}` : '******';
+  }, [user, referralSponsorId, loadSponsorById]);
+
+  // Auto-load logged-in member's own sponsor when they switch to the Sponsor tab
+  useEffect(() => {
+    if (user && activeTab === 'sponsor' && !sponsorCard && !isLoadingSponsor) {
+      const targetSponsorId =
+        user.sponsorId && user.sponsorId !== 'SYSTEM' ? user.sponsorId : 'EMO10ADMIN01';
+      void loadSponsorById(targetSponsorId, true);
+    }
+  }, [user, activeTab, sponsorCard, isLoadingSponsor, loadSponsorById]);
+
+  // Determine which card is currently displayed
+  const displayUser: User | null =
+    user && activeTab === 'owner' ? user : sponsorCard;
+  const isActualOwner = Boolean(
+    user && activeTab === 'owner' && displayUser && user.memberId === displayUser.memberId && isOwner
+  );
+  const activeTheme = displayUser ? getIdCardPlanTheme(displayUser) : previewPlanTheme;
+
+  // Generate QR code for currently displayed user
+  useEffect(() => {
+    if (!displayUser) {
+      setQrDataUrl('');
+      return;
+    }
+    const refUrl = displayUser.personalQrLink || buildReferralLink(displayUser.memberId);
+    QRCode.toDataURL(refUrl, {
+      width: 160,
+      margin: 1,
+      color: { dark: '#0f172a', light: '#ffffff' },
+    })
+      .then((url) => setQrDataUrl(url))
+      .catch(() => setQrDataUrl(''));
+  }, [displayUser?.memberId, displayUser?.personalQrLink]);
+
+  // Strict privacy masking helpers
+  const getMaskedPhone = (phone?: string) => {
+    if (!phone || phone.includes('*')) return '+91 ******';
+    if (!isActualOwner || privacyToggles.hidePhone) {
+      return phone.length > 4 ? `+91 ******${phone.slice(-4)}` : '+91 ******';
+    }
+    return phone;
   };
 
   const getMaskedPayment = (payment?: string) => {
-    if (!payment) return '******';
-    if (!isActualOwner) return '****@upi';
-    if (!privacyToggles.hidePayment) return payment;
-    const parts = payment.split('@');
-    if (parts.length === 2) {
-      return `****@${parts[1]}`;
+    if (!payment || payment.includes('*')) return '****@upi';
+    if (!isActualOwner || privacyToggles.hidePayment) {
+      const parts = payment.split('@');
+      return parts.length === 2 ? `****@${parts[1]}` : `****${payment.slice(-4)}`;
     }
-    return `****${payment.slice(-4)}`;
+    return payment;
   };
 
   const getMaskedEmail = (email?: string) => {
     if (!email) return 's***@emoneyo.online';
-    if (!isActualOwner) {
+    if (!isActualOwner || privacyToggles.hideEmail) {
       const [name, domain] = email.split('@');
       return `${name ? name.charAt(0) : 's'}***@${domain || 'emoneyo.online'}`;
     }
-    if (!privacyToggles.hideEmail) return email;
-    const [name, domain] = email.split('@');
-    return `${name.charAt(0)}***@${domain || 'emoneyo.online'}`;
+    return email;
   };
 
   const getMaskedSponsor = (sponsorId?: string) => {
     if (!sponsorId) return 'EMO10ADMIN01';
-    if (!isActualOwner) return `EMO***${sponsorId.slice(-2)}`;
-    if (!privacyToggles.hideSponsor) return sponsorId;
-    return `EMO***${sponsorId.slice(-2)}`;
-  };
-
-  const fallbackCopy = (text: string) => {
-    const textarea = document.createElement('textarea');
-    textarea.value = text;
-    textarea.style.position = 'fixed';
-    textarea.style.opacity = '0';
-    document.body.appendChild(textarea);
-    textarea.focus();
-    textarea.select();
-    try {
-      document.execCommand('copy');
-    } catch (e) {
-      console.error('Fallback copy error:', e);
+    if (sponsorId === 'SYSTEM') return 'OFFICIAL HQ';
+    if (!isActualOwner || privacyToggles.hideSponsor) {
+      return sponsorId.length > 2 ? `EMO***${sponsorId.slice(-2)}` : 'EMO***';
     }
-    document.body.removeChild(textarea);
+    return sponsorId;
   };
 
-  const copySponsorLink = (memberId: string) => {
-    const link = buildReferralLink(memberId);
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(link).catch(() => {
-        fallbackCopy(link);
-      });
-    } else {
-      fallbackCopy(link);
-    }
-    setSponsorCopiedLink(true);
-    setTimeout(() => setSponsorCopiedLink(false), 2500);
+  const handleCopyMemberId = (id: string) => {
+    void safeCopyText(id);
+    setCopiedId(true);
+    setTimeout(() => setCopiedId(false), 2000);
   };
 
-  const handleJoinWithSponsor = (sponsorId: string) => {
+  const handleCopyReferralLink = (id: string) => {
+    const link = buildReferralLink(id);
+    void safeCopyText(link);
+    setCopiedLink(true);
+    setTimeout(() => setCopiedLink(false), 2400);
+  };
+
+  const handleSearchSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await loadSponsorById(searchInput, false);
+  };
+
+  const handleJoinWithDisplayedSponsor = (sponsorId: string) => {
     if (onSelectSponsor) {
       onSelectSponsor(sponsorId);
-    }
-    setIsSponsorModalOpen(false);
-    if (onOpenRegister) {
-      onOpenRegister();
-    }
-  };
-
-  // Search sponsor ID (Masked view & Pop-up Modal)
-  const handleSearchSponsor = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSearchError('');
-    const term = searchSponsorInput.trim().toUpperCase();
-    if (!term) {
-      setSearchError('कृपया स्पॉन्सर आईडी दर्ज करें।');
       return;
     }
-    setIsSearching(true);
-    try {
-      const data = await api.checkSponsor(term);
-      if (data.success && data.sponsor) {
-        const rawPhone = data.sponsor.phone || '9876543210';
-        const maskedPhone = rawPhone.length > 4 ? `+91 ******${rawPhone.slice(-4)}` : '******45';
-        const rawMemberId = data.sponsor.memberId;
-
-        const sponsorObj: User = {
-          memberId: rawMemberId,
-          name: data.sponsor.name,
-          planName: data.sponsor.planName || 'EmoneyO Standard',
-          planId: 'plan_standard',
-          planAmount: 100,
-          phone: maskedPhone,
-          paymentAddress: '****@upi',
-          email: 's***@emoneyo.online',
-          verificationStatus: (data.sponsor.status as any) || 'approved',
-          canShareReferral: true,
-          registrationDate: new Date().toISOString(),
-          privacySettings: { hidePhone: true, hidePayment: true, hideEmail: true, hideSponsor: true },
-          avatarFrame: 'gold',
-          profilePic: data.sponsor.profilePic || '',
-          accountHolderType: 'self',
-          sponsorId: 'EMO***01',
-          sponsorName: 'EmoneyO Official Head Office',
-          personalQrLink: buildReferralLink(rawMemberId),
-        };
-
-        setGuestSponsor(sponsorObj);
-        setSearchedSponsor(sponsorObj);
-        setIsSponsorModalOpen(true);
-        setSponsorCardFlipped(false);
-
-        // Generate QR code for this sponsor's referral URL
-        const refUrl = buildReferralLink(rawMemberId);
-        QRCode.toDataURL(refUrl, {
-          width: 140,
-          margin: 1,
-          color: {
-            dark: '#0f172a',
-            light: '#ffffff',
-          },
-        })
-          .then((url) => setSponsorQrDataUrl(url))
-          .catch((err) => console.error('Sponsor QR code error:', err));
-
-        if (onSelectSponsor) {
-          onSelectSponsor(rawMemberId);
-        }
-      } else {
-        setSearchError(data.message || 'स्पॉन्सर आईडी मान्य नहीं है।');
-      }
-    } catch (err: any) {
-      setSearchError('स्पॉन्सर सर्च करने में समस्या आई।');
-    } finally {
-      setIsSearching(false);
+    if (onOpenRegister) {
+      onOpenRegister(undefined, sponsorId);
     }
   };
 
-  // Save Privacy Settings
   const handleSavePrivacySettings = async () => {
     if (!user) return;
     setIsSavingPrivacy(true);
     setPrivacySuccessMsg('');
-
     try {
       const data = await api.updateProfile(user.memberId, {
         privacySettings: privacyToggles,
       });
       if (data.success && data.user) {
-        if (onUpdateUser) {
-          onUpdateUser(data.user);
-        }
+        if (onUpdateUser) onUpdateUser(data.user);
         setPrivacySuccessMsg('गोपनीयता सेटिंग्स सुरक्षित रूप से सहेजी गईं!');
         setTimeout(() => {
           setShowPrivacyPanel(false);
           setPrivacySuccessMsg('');
-        }, 1200);
+        }, 1100);
       }
-    } catch (err) {
-      console.error('Error saving privacy:', err);
+    } catch {
+      // ignore
     } finally {
       setIsSavingPrivacy(false);
     }
   };
 
-  // High-Resolution Card Download (Respects Privacy Toggles!)
+  // High-Resolution Plan-Tiered PNG Download (Owner Only)
   const handleDownloadCard = async () => {
     if (!isActualOwner || !displayUser) return;
     setIsDownloading(true);
-
     try {
-      // Create high-res canvas (1000 x 620)
+      const theme = getIdCardPlanTheme(displayUser);
+      const { canvas: tc } = theme;
       const canvas = document.createElement('canvas');
       canvas.width = 1000;
       canvas.height = 620;
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
-      // Background gradient
+      // Background gradient matched to user's plan
       const bgGrad = ctx.createLinearGradient(0, 0, 1000, 620);
-      bgGrad.addColorStop(0, '#0F172A');
-      bgGrad.addColorStop(0.5, '#1E3A8A');
-      bgGrad.addColorStop(1, '#0B2149');
+      bgGrad.addColorStop(0, tc.bgStops[0]);
+      bgGrad.addColorStop(0.5, tc.bgStops[1]);
+      bgGrad.addColorStop(1, tc.bgStops[2]);
       ctx.fillStyle = bgGrad;
+      ctx.beginPath();
       ctx.roundRect(0, 0, 1000, 620, [32]);
       ctx.fill();
 
-      // Border with gold accent
+      // Plan foil border
       ctx.lineWidth = 6;
-      ctx.strokeStyle = '#F59E0B';
+      ctx.strokeStyle = tc.borderHex;
+      ctx.beginPath();
       ctx.roundRect(4, 4, 992, 612, [30]);
       ctx.stroke();
 
       // Header Banner
       const headerGrad = ctx.createLinearGradient(0, 0, 1000, 0);
-      headerGrad.addColorStop(0, '#1D4ED8');
-      headerGrad.addColorStop(1, '#2563EB');
+      headerGrad.addColorStop(0, tc.headerStops[0]);
+      headerGrad.addColorStop(1, tc.headerStops[1]);
       ctx.fillStyle = headerGrad;
-      ctx.fillRect(4, 4, 992, 110);
+      ctx.fillRect(6, 6, 988, 108);
 
-      // Gold bottom trim on header
-      ctx.fillStyle = '#F59E0B';
-      ctx.fillRect(4, 110, 992, 6);
+      // Accent trim line
+      ctx.fillStyle = tc.borderHex;
+      ctx.fillRect(6, 112, 988, 5);
 
-      // Header Texts
+      // Brand Header Text
       ctx.fillStyle = '#FFFFFF';
-      ctx.font = 'bold 36px sans-serif';
-      ctx.fillText('EmoneyO - EARN MONEY ONLINE', 140, 60);
+      ctx.font = 'bold 34px sans-serif';
+      ctx.fillText('EmoneyO - EARN MONEY ONLINE', 52, 58);
 
-      ctx.fillStyle = '#FDE68A';
-      ctx.font = 'bold 18px sans-serif';
-      ctx.fillText('OFFICIAL DIGITAL IDENTITY CARD • AI SOCIAL NETWORKING', 140, 92);
+      ctx.fillStyle = tc.accentHex;
+      ctx.font = 'bold 16px sans-serif';
+      ctx.fillText(
+        `OFFICIAL DIGITAL ID CARD  •  ${theme.tierCode} TIER (${theme.priceLabel})`,
+        52,
+        90
+      );
 
-      // Status pill
+      // Status Pill
       ctx.fillStyle = displayUser.verificationStatus === 'approved' ? '#10B981' : '#F59E0B';
       ctx.beginPath();
-      ctx.roundRect(790, 42, 170, 40, [20]);
+      ctx.roundRect(775, 24, 185, 34, [17]);
       ctx.fill();
-      ctx.fillStyle = '#FFFFFF';
-      ctx.font = 'bold 16px sans-serif';
+      ctx.fillStyle = '#0F172A';
+      ctx.font = 'bold 14px sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText(
-        displayUser.verificationStatus === 'approved' ? 'VERIFIED ACTIVE' : 'PENDING APPROVAL',
-        875,
-        68
+        displayUser.verificationStatus === 'approved' ? '✓ VERIFIED ACTIVE' : 'PENDING APPROVAL',
+        867,
+        46
       );
+
+      // Plan Tier Badge
+      ctx.fillStyle = tc.badgeBgHex;
+      ctx.beginPath();
+      ctx.roundRect(775, 66, 185, 30, [15]);
+      ctx.fill();
+      ctx.fillStyle = tc.badgeTextHex;
+      ctx.font = 'bold 13px sans-serif';
+      ctx.fillText(`${theme.tierCode} • ${theme.priceLabel}`, 867, 86);
       ctx.textAlign = 'left';
 
       // Avatar circle
       const avatarX = 140;
-      const avatarY = 250;
-      const avatarR = 85;
-
+      const avatarY = 275;
+      const avatarR = 86;
       ctx.save();
       ctx.beginPath();
       ctx.arc(avatarX, avatarY, avatarR, 0, Math.PI * 2);
       ctx.fillStyle = '#1E293B';
       ctx.fill();
       ctx.lineWidth = 8;
-      ctx.strokeStyle = selectedFrame === 'fire' ? '#EF4444' : selectedFrame === 'gold' ? '#F59E0B' : '#38BDF8';
+      ctx.strokeStyle = tc.borderHex;
       ctx.stroke();
       ctx.clip();
 
@@ -392,55 +487,56 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
         });
         ctx.drawImage(img, avatarX - avatarR, avatarY - avatarR, avatarR * 2, avatarR * 2);
       } else {
-        ctx.fillStyle = '#3B82F6';
+        ctx.fillStyle = tc.headerStops[0];
         ctx.fillRect(avatarX - avatarR, avatarY - avatarR, avatarR * 2, avatarR * 2);
         ctx.fillStyle = '#FFFFFF';
         ctx.font = 'bold 64px sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText(displayUser.name?.charAt(0) || 'U', avatarX, avatarY + 22);
+        ctx.fillText(displayUser.name?.charAt(0)?.toUpperCase() || 'E', avatarX, avatarY + 22);
         ctx.textAlign = 'left';
       }
       ctx.restore();
 
-      // User details (Respecting privacy settings!)
+      // Member Details
       ctx.fillStyle = '#94A3B8';
-      ctx.font = 'bold 16px sans-serif';
-      ctx.fillText('MEMBER NAME', 280, 180);
-
+      ctx.font = 'bold 14px sans-serif';
+      ctx.fillText('MEMBER NAME', 270, 178);
       ctx.fillStyle = '#FFFFFF';
       ctx.font = 'bold 32px sans-serif';
-      ctx.fillText(displayUser.name || 'Member', 280, 220);
+      ctx.fillText(displayUser.name || 'Member', 270, 216);
 
       ctx.fillStyle = '#94A3B8';
-      ctx.font = 'bold 16px sans-serif';
-      ctx.fillText('OFFICIAL MEMBER ID', 280, 275);
-
-      ctx.fillStyle = '#38BDF8';
+      ctx.font = 'bold 14px sans-serif';
+      ctx.fillText('OFFICIAL MEMBER ID', 270, 266);
+      ctx.fillStyle = tc.idHex;
       ctx.font = 'bold 30px monospace';
-      ctx.fillText(displayUser.memberId, 280, 312);
+      ctx.fillText(displayUser.memberId, 270, 302);
 
       ctx.fillStyle = '#94A3B8';
-      ctx.font = 'bold 16px sans-serif';
-      ctx.fillText('JOINED PLAN', 280, 365);
-
-      ctx.fillStyle = '#FBBF24';
-      ctx.font = 'bold 22px sans-serif';
-      ctx.fillText(displayUser.planName || 'Standard Service', 280, 395);
+      ctx.font = 'bold 14px sans-serif';
+      ctx.fillText('ACTIVE PLAN & TIER', 270, 352);
+      ctx.fillStyle = tc.planHex;
+      ctx.font = 'bold 21px sans-serif';
+      ctx.fillText(
+        `${displayUser.planName || theme.tierSubtitle} (${theme.priceLabel})`,
+        270,
+        382
+      );
 
       ctx.fillStyle = '#94A3B8';
-      ctx.font = 'bold 16px sans-serif';
-      ctx.fillText('SPONSOR ID', 280, 445);
-
-      ctx.fillStyle = '#FFFFFF';
+      ctx.font = 'bold 14px sans-serif';
+      ctx.fillText('SPONSOR ID', 270, 428);
+      ctx.fillStyle = '#F8FAFC';
       ctx.font = 'bold 20px monospace';
-      ctx.fillText(getMaskedSponsor(displayUser.sponsorId), 280, 475);
+      ctx.fillText(getMaskedSponsor(displayUser.sponsorId), 270, 456);
 
-      // Contact Line with Masking
-      ctx.fillStyle = '#64748B';
-      ctx.font = '14px sans-serif';
-      const phoneText = `Mobile: ${getMaskedPhone(displayUser.phone)}`;
-      const upiText = `UPI: ${getMaskedPayment(displayUser.paymentAddress)}`;
-      ctx.fillText(`${phoneText}  |  ${upiText}`, 280, 515);
+      ctx.fillStyle = '#CBD5E1';
+      ctx.font = '15px sans-serif';
+      ctx.fillText(
+        `Mobile: ${getMaskedPhone(displayUser.phone)}   |   UPI: ${getMaskedPayment(displayUser.paymentAddress)}`,
+        270,
+        498
+      );
 
       // QR Code on right
       if (qrDataUrl) {
@@ -452,449 +548,387 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
         });
         ctx.fillStyle = '#FFFFFF';
         ctx.beginPath();
-        ctx.roundRect(750, 170, 190, 230, [16]);
+        ctx.roundRect(755, 168, 195, 240, [18]);
         ctx.fill();
-        ctx.drawImage(qrImg, 765, 185, 160, 160);
+        ctx.drawImage(qrImg, 773, 184, 160, 160);
 
         ctx.fillStyle = '#0F172A';
         ctx.font = 'bold 14px sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText('SCAN FOR REFERRAL', 845, 370);
-        ctx.fillText('OR JOIN NOW', 845, 390);
+        ctx.fillText('SCAN TO JOIN', 852, 370);
+        ctx.fillStyle = '#475569';
+        ctx.font = 'bold 12px monospace';
+        ctx.fillText(displayUser.memberId, 852, 392);
         ctx.textAlign = 'left';
       }
 
-      // Footer bar
-      ctx.fillStyle = '#0F172A';
-      ctx.fillRect(4, 540, 992, 76);
-      ctx.fillStyle = '#94A3B8';
-      ctx.font = '14px sans-serif';
-      ctx.fillText('Helpline: newuserhelpline@gmail.com  •  Website: emo-platform.online  •  Authorized Digital ID', 60, 585);
+      // Crisp Footer Strip with Platform Name, Office Address & Complaint Helpline
+      ctx.fillStyle = tc.footerHex;
+      ctx.fillRect(6, 534, 988, 80);
+      ctx.fillStyle = tc.borderHex;
+      ctx.fillRect(6, 534, 988, 2);
 
-      // Download trigger
+      ctx.fillStyle = '#F8FAFC';
+      ctx.font = 'bold 15px sans-serif';
+      ctx.fillText(
+        `EmoneyO Technologies Network  •  Helpline / Complaint: ${helplineEmail}`,
+        42,
+        566
+      );
+      ctx.fillStyle = '#CBD5E1';
+      ctx.font = '13px sans-serif';
+      ctx.fillText(
+        `Office: Plot No. 42, Digital Hub Tower, Gandhi Maidan Road, Patna, Bihar - 800001 (India)  •  Telegram: @NEWUSERHELPLINE`,
+        42,
+        594
+      );
+
       const link = document.createElement('a');
-      link.download = `EMO_ID_CARD_${displayUser.memberId}.png`;
+      link.download = `EmoneyO_${theme.tierCode}_ID_${displayUser.memberId}.png`;
       link.href = canvas.toDataURL('image/png');
       link.click();
-    } catch (err) {
-      console.error('Download card error:', err);
+    } catch {
+      // ignore
     } finally {
       setIsDownloading(false);
     }
   };
 
-  // Render Searched Sponsor Masked Digital ID Card Pop-up Window
-  const renderSponsorModal = () => {
-    if (!isSponsorModalOpen || !searchedSponsor) return null;
-    const sponsorReferralUrl = `${window.location.origin}${window.location.pathname}?ref=${searchedSponsor.memberId}`;
-
+  // ==================== LOADING STATE (auto-fetching referral sponsor) ====================
+  if (!displayUser && isLoadingSponsor) {
     return (
-      <div className="fixed inset-0 z-60 flex items-center justify-center p-3 sm:p-4 bg-slate-950/85 backdrop-blur-md overflow-y-auto animate-in fade-in">
-        <div className="bg-gradient-to-b from-slate-900 via-slate-900 to-blue-950 text-white rounded-3xl shadow-2xl max-w-lg w-full border-2 border-amber-400/70 overflow-hidden relative my-auto p-4 sm:p-6 animate-in zoom-in-95 duration-200">
-          {/* Top Bar with EmoneyO Logo and Close */}
-          <div className="flex items-start justify-between border-b border-slate-700/80 pb-3 mb-3.5">
-            <div className="flex items-center gap-2.5">
-              <EmoLogo variant="badge" size={44} />
-              <div>
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <h3 className="text-sm sm:text-base font-black text-white flex items-center gap-1.5 flex-wrap">
-                    <EmoneyOSpan size="base" />
-                    <span>सत्यापित स्पॉन्सर डिजिटल पहचान पत्र</span>
-                  </h3>
-                  <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-500 text-slate-950 flex items-center gap-0.5 shadow-xs">
-                    <Check className="w-2.5 h-2.5 stroke-[3]" />
-                    VERIFIED
-                  </span>
-                </div>
-                <p className="text-[11px] text-amber-300 font-semibold flex items-center gap-1 mt-0.5">
-                  <Lock className="w-3 h-3 text-amber-400" />
-                  <span>सुरक्षित मास्क्ड विवरण (Privacy Masked & Protected)</span>
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setIsSponsorModalOpen(false)}
-              className="p-1.5 rounded-full hover:bg-white/20 text-slate-300 hover:text-white transition-colors"
-              title="बंद करें"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
-
-          {/* Privacy Notice Banner */}
-          <div className="bg-amber-500/15 border border-amber-400/40 rounded-2xl p-2.5 mb-3.5 text-left flex items-start gap-2">
-            <ShieldCheck className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-            <p className="text-[11px] text-amber-200/90 leading-tight">
-              🔒 <strong>सुरक्षित मास्क्ड आईडी:</strong> स्पॉन्सर का मोबाइल नंबर व व्यक्तिगत विवरण सुरक्षा कारणों से मास्क्ड (Masked) है। आप नीचे दिए गए बटन से सीधे इस स्पॉन्सर से जुड़ सकते हैं या इनका रेफरल लिंक कॉपी कर सकते हैं।
-            </p>
-          </div>
-
-          {/* 3D Flip Card Container for Searched Sponsor */}
-          <div
-            className="w-full perspective-1000 select-none cursor-pointer mb-3.5"
-            onClick={() => setSponsorCardFlipped(!sponsorCardFlipped)}
-          >
-            <div
-              className={`relative w-full aspect-[1.58/1] min-h-[250px] sm:min-h-[265px] transition-transform duration-700 transform-style-3d ${
-                sponsorCardFlipped ? 'rotate-y-180' : ''
-              }`}
-            >
-              {/* FRONT OF SPONSOR ID CARD */}
-              <div className="absolute inset-0 backface-hidden rounded-3xl overflow-hidden shadow-2xl border-2 border-amber-400 bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900 text-white p-3.5 sm:p-5 flex flex-col justify-between">
-                {/* Background Watermark */}
-                <div className="absolute -right-8 -bottom-8 pointer-events-none opacity-10">
-                  <EmoLogo variant="badge" size={240} />
-                </div>
-
-                {/* Top Bar */}
-                <div className="relative z-10 flex items-center justify-between border-b border-white/15 pb-2">
-                  <EmoLogo variant="idcard" />
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[10px] font-black px-2 py-0.5 rounded-full uppercase tracking-wider bg-emerald-500 text-slate-950 flex items-center gap-1">
-                      <Check className="w-2.5 h-2.5 stroke-[3]" />
-                      VERIFIED SPONSOR
-                    </span>
-                    <span className="text-[9px] bg-slate-800 border border-amber-400/60 text-amber-300 font-bold px-1.5 py-0.5 rounded-full flex items-center gap-0.5">
-                      <Lock className="w-2.5 h-2.5" />
-                      MASKED
-                    </span>
-                  </div>
-                </div>
-
-                {/* Middle Section: Avatar + Masked Details */}
-                <div className="relative z-10 flex items-center gap-3.5 sm:gap-4 my-auto pt-1">
-                  {/* Profile Avatar with 3D Live Frame */}
-                  <LiveAvatarFrame
-                    frame={searchedSponsor.avatarFrame || 'royal_gold_wings'}
-                    profilePic={searchedSponsor.profilePic}
-                    name={searchedSponsor.name}
-                    size="lg"
-                    badge={
-                      <div className="bg-amber-400 text-slate-950 p-1 rounded-full shadow-md">
-                        <Crown className="w-3.5 h-3.5 text-slate-950" />
-                      </div>
-                    }
-                  />
-
-                  {/* Sponsor Identity Details */}
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <h4 className="text-base sm:text-lg font-black text-white truncate">
-                        {searchedSponsor.name}
-                      </h4>
-                      <span className="w-4 h-4 rounded-full bg-blue-500 text-white flex items-center justify-center text-[10px] shrink-0 font-bold">
-                        ✓
-                      </span>
-                    </div>
-
-                    {/* Sponsor ID with Copy Button */}
-                    <div className="flex items-center gap-1.5 mt-0.5">
-                      <span className="text-xs sm:text-sm font-black text-amber-300 tracking-wider font-mono">
-                        {searchedSponsor.memberId}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          copyToClipboard(searchedSponsor.memberId);
-                          setSponsorCopiedId(true);
-                          setTimeout(() => setSponsorCopiedId(false), 2000);
-                        }}
-                        title="स्पॉन्सर आईडी कॉपी करें"
-                        className="p-1 rounded-md bg-white/10 hover:bg-white/25 active:scale-90 transition-all text-amber-300"
-                      >
-                        {sponsorCopiedId ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                      </button>
-                    </div>
-
-                    {/* Masked Info Rows */}
-                    <div className="mt-1 space-y-0.5 text-[11px] font-medium text-slate-300">
-                      <p className="truncate">
-                        <span className="text-slate-400">प्लान:</span>{' '}
-                        <span className="font-bold text-emerald-400">{searchedSponsor.planName}</span>
-                      </p>
-                      <p className="truncate text-[10px] text-slate-400 flex items-center gap-1 mt-0.5">
-                        <Phone className="w-2.5 h-2.5 text-slate-400 inline" />
-                        <span className="font-mono">{searchedSponsor.phone}</span>
-                        <span className="mx-1">|</span>
-                        <CreditCard className="w-2.5 h-2.5 text-slate-400 inline" />
-                        <span className="font-mono">{searchedSponsor.paymentAddress}</span>
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Bottom Bar: Sponsor Joining QR Code + Flip Indicator */}
-                <div className="relative z-10 flex items-center justify-between border-t border-white/15 pt-2">
-                  <div className="flex items-center gap-2">
-                    {sponsorQrDataUrl && (
-                      <div className="bg-white p-1 rounded-lg shrink-0 shadow-md">
-                        <img src={sponsorQrDataUrl} alt="Sponsor QR" className="w-10 h-10 object-contain" />
-                      </div>
-                    )}
-                    <div className="leading-tight">
-                      <p className="text-[10px] font-black text-amber-300 tracking-wide">
-                        स्पॉन्सर जॉइनिंग QR कोड
-                      </p>
-                      <p className="text-[9px] text-slate-400">
-                        स्कैन करके सीधे जुड़ें
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-1 text-[10px] text-slate-300 bg-white/10 px-2 py-1 rounded-lg">
-                    <RotateCw className="w-3 h-3 text-amber-300" />
-                    <span>टैप करके पलटें</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* BACK OF SPONSOR ID CARD */}
-              <div className="absolute inset-0 backface-hidden rotate-y-180 rounded-3xl overflow-hidden shadow-2xl border-2 border-blue-400 bg-gradient-to-br from-slate-900 via-slate-800 to-blue-950 text-white p-3.5 sm:p-5 flex flex-col justify-between">
-                <div className="flex items-center justify-between border-b border-white/15 pb-2">
-                  <span className="text-xs font-black text-amber-300 uppercase tracking-widest">
-                    नियम व अधिकृत सत्यापन (RULES & AUTH)
-                  </span>
-                  <span className="text-[10px] text-slate-400 font-mono">
-                    SPONSOR-VERIFIED
-                  </span>
-                </div>
-
-                <div className="text-[10px] sm:text-[11px] text-slate-300 space-y-1.5 my-auto leading-relaxed">
-                  <div className="flex items-start gap-1.5">
-                    <span className="text-amber-400 font-bold">•</span>
-                    <span>यह आईडी कार्ड <EmoneyOSpan size="xs" /> अधिकृत स्पॉन्सर <strong className="text-white">{searchedSponsor.name}</strong> का है।</span>
-                  </div>
-                  <div className="flex items-start gap-1.5">
-                    <span className="text-amber-400 font-bold">•</span>
-                    <span>गोपनीयता नीति: स्पॉन्सर का मोबाइल नंबर व UPI पता सुरक्षा नियमों के अंतर्गत मास्क्ड (Masked) है।</span>
-                  </div>
-                  <div className="flex items-start gap-1.5">
-                    <span className="text-amber-400 font-bold">•</span>
-                    <span>आप इस स्पॉन्सर के माध्यम से सीधे पंजीकरण कर सकते हैं।</span>
-                  </div>
-                </div>
-
-                <div className="border-t border-white/15 pt-2 flex items-center justify-between">
-                  <span className="text-[9px] font-mono text-slate-400 tracking-widest">
-                    {searchedSponsor.memberId}-OFFICIAL
-                  </span>
-                  <div className="flex items-center gap-1 text-[10px] text-slate-300 bg-white/10 px-2 py-1 rounded-lg">
-                    <RotateCw className="w-3 h-3 text-blue-300" />
-                    <span>सामने देखें</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Sponsor Referral Link Box with Copy Button */}
-          <div className="bg-slate-800/90 border border-slate-700 rounded-2xl p-3 mb-3.5 text-left">
-            <label className="block text-[11px] font-bold text-amber-300 mb-1.5 flex items-center justify-between">
-              <span>🔗 स्पॉन्सर रेफरल लिंक (Sponsor Referral Link):</span>
-              {sponsorCopiedLink && (
-                <span className="text-emerald-400 text-[10px] font-black flex items-center gap-1">
-                  <Check className="w-3 h-3" /> लिंक कॉपी हो गया!
-                </span>
-              )}
-            </label>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                readOnly
-                value={sponsorReferralUrl}
-                className="flex-1 px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs font-mono text-slate-200 select-all focus:outline-hidden"
-              />
-              <button
-                type="button"
-                onClick={() => copySponsorLink(searchedSponsor.memberId)}
-                className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-md transition-all active:scale-95 flex items-center gap-1.5 shrink-0"
-              >
-                {sponsorCopiedLink ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-emerald-300" />
-                    <span>कॉपी हुआ</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3.5 h-3.5" />
-                    <span>लिंक कॉपी करें</span>
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-
-          {/* Action Buttons: Join With This Sponsor (guests only) & WhatsApp */}
-          <div className="space-y-2">
-            {!user && (
-              <button
-                type="button"
-                onClick={() => handleJoinWithSponsor(searchedSponsor.memberId)}
-                className="w-full py-3.5 px-4 bg-gradient-to-r from-amber-500 via-amber-400 to-yellow-400 hover:from-amber-600 hover:to-yellow-500 text-slate-950 font-black text-xs sm:text-base rounded-2xl shadow-xl shadow-amber-500/25 active:scale-95 transition-all flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <UserPlus className="w-5 h-5 text-slate-950 stroke-[2.5] shrink-0" />
-                <span className="flex items-center gap-1.5 flex-wrap justify-center">
-                  <EmoneyOSpan size="sm" />
-                  <span>में इस स्पॉन्सर से जुड़ें</span>
-                </span>
-                <ArrowRight className="w-4 h-4 stroke-[3] shrink-0" />
-              </button>
-            )}
-
-            <div className="grid grid-cols-2 gap-2">
-              <a
-                href={`https://wa.me/?text=${encodeURIComponent(
-                  `नमस्ते, मैं EmoneyO प्लेटफॉर्म में आपकी स्पॉन्सर आईडी ${searchedSponsor.memberId} से जुड़ना चाहता हूँ। रेफरल लिंक: ${sponsorReferralUrl}`
-                )}`}
-                target="_blank"
-                rel="noreferrer"
-                className="py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-md transition-all active:scale-95 flex items-center justify-center gap-1.5"
-              >
-                <MessageCircle className="w-4 h-4" />
-                <span>व्हाट्सप्प पर संपर्क</span>
-              </a>
-
-              <button
-                type="button"
-                onClick={() => setIsSponsorModalOpen(false)}
-                className="py-2.5 px-3 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white font-bold text-xs rounded-xl border border-slate-700 transition-all active:scale-95 flex items-center justify-center gap-1"
-              >
-                <span>✕ बंद करें</span>
-              </button>
-            </div>
-          </div>
+      <div className="w-full max-w-md mx-auto bg-white rounded-3xl border border-slate-200 shadow-lg p-8 text-center">
+        <div className="w-12 h-12 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center mx-auto mb-3">
+          <Loader2 className="w-6 h-6 animate-spin" />
         </div>
-      </div>
-    );
-  };
-
-  // If user not logged in and no searched sponsor, render prompt & search box
-  if (!displayUser) {
-    return (
-      <div className="w-full max-w-md mx-auto">
-        <div className="w-full bg-white rounded-3xl shadow-xl border border-slate-200 overflow-hidden p-5 sm:p-7 text-center animate-in fade-in">
-          <div className="flex justify-center mb-4">
-            <EmoLogo variant="badge" size={64} />
-          </div>
-          <h2 className="text-xl sm:text-2xl font-black text-slate-800 flex items-center justify-center gap-2 flex-wrap">
-            <EmoneyOSpan size="xl" />
-            <span>डिजिटल पहचान पत्र</span>
-          </h2>
-          <p className="text-xs sm:text-sm text-slate-600 mt-2 font-medium">
-            <EmoneyOSpan size="xs" /> डिजिटल पहचान पत्र प्राप्त करने के लिए रजिस्ट्रेशन करें या अपने स्पॉन्सर का आईडी कार्ड देखने के लिए स्पॉन्सर आईडी दर्ज करें।
-          </p>
-
-          {/* Sponsor Search Form */}
-          <form onSubmit={handleSearchSponsor} className="mt-5 text-left">
-            <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">
-              स्पॉन्सर आईडी खोजें (जैसे EMO10ADMIN01)
-            </label>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                placeholder="स्पॉन्सर आईडी डालें..."
-                value={searchSponsorInput}
-                onChange={(e) => setSearchSponsorInput(e.target.value.toUpperCase())}
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-semibold focus:outline-hidden focus:ring-2 focus:ring-blue-500 uppercase font-mono"
-              />
-              <button
-                type="submit"
-                disabled={isSearching}
-                className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-md transition-all shrink-0 active:scale-95 flex items-center gap-1.5"
-              >
-                <Search className="w-3.5 h-3.5" />
-                <span>{isSearching ? 'खोज रहे...' : 'सर्च करें'}</span>
-              </button>
-            </div>
-            {searchError && (
-              <p className="text-xs text-rose-600 font-semibold mt-1.5">{searchError}</p>
-            )}
-          </form>
-
-          {!user && (
-            <>
-              <div className="relative my-6">
-                <div className="absolute inset-0 flex items-center">
-                  <div className="w-full border-t border-slate-200" />
-                </div>
-                <div className="relative flex justify-center text-xs uppercase">
-                  <span className="bg-white px-3 text-slate-500 font-bold">या सीधे जुड़ें</span>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <button
-                  onClick={onOpenRegister}
-                  className="py-3 px-3 sm:px-4 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-white font-extrabold text-xs sm:text-sm rounded-xl shadow-md shadow-amber-500/20 transition-all active:scale-95"
-                >
-                  नया रजिस्ट्रेशन करें
-                </button>
-                <button
-                  onClick={onOpenLogin}
-                  className="py-3 px-3 sm:px-4 bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs sm:text-sm rounded-xl shadow-md shadow-blue-500/20 transition-all active:scale-95"
-                >
-                  आईडी लॉगिन करें
-                </button>
-              </div>
-            </>
-          )}
-        </div>
-
-        {/* Searched Sponsor Masked ID Card Pop-up Modal */}
-        {renderSponsorModal()}
+        <h3 className="text-base font-black text-slate-900">
+          स्पॉन्सर का डिजिटल आईडी कार्ड लोड हो रहा है...
+        </h3>
+        <p className="text-xs text-slate-600 mt-1">
+          कृपया प्रतीक्षा करें, हम प्लान व सत्यापन विवरण ला रहे हैं।
+        </p>
       </div>
     );
   }
 
-  // Helper for Frame CSS (8 Ultra Attractive Frames)
-  const getFrameEffectClass = () => {
-    switch (selectedFrame) {
-      case 'fire':
-        return 'anim-fire-ring ring-4 ring-orange-500 shadow-[0_0_25px_rgba(239,68,68,0.8)]';
-      case 'water':
-        return 'anim-water-ripple ring-4 ring-cyan-400 shadow-[0_0_20px_rgba(6,182,212,0.7)]';
-      case 'gold':
-        return 'anim-gold-herd ring-4 ring-amber-400 shadow-[0_0_25px_rgba(245,158,11,0.8)]';
-      case 'cyber':
-        return 'anim-cyber-neon ring-4 ring-purple-500 shadow-[0_0_25px_rgba(168,85,247,0.8)]';
-      case 'diamond':
-        return 'anim-diamond-prism ring-4 ring-pink-300 shadow-[0_0_25px_rgba(244,114,182,0.8)]';
-      case 'galaxy':
-        return 'anim-galaxy-cosmic ring-4 ring-indigo-500 shadow-[0_0_25px_rgba(99,102,241,0.8)]';
-      case 'emerald':
-        return 'anim-emerald-king ring-4 ring-emerald-400 shadow-[0_0_25px_rgba(16,185,129,0.8)]';
-      case 'rainbow':
-        return 'anim-rainbow-nova ring-4 ring-rose-500 shadow-[0_0_25px_rgba(239,68,68,0.8)]';
-      case 'classic':
-      default:
-        return 'ring-4 ring-slate-300';
-    }
-  };
+  // ==================== GUEST WITHOUT SPONSOR: CLEAN ATTRACTIVE POPUP ====================
+  if (!displayUser) {
+    const sampleCardId =
+      previewPlanTheme.key === 'normal_10'
+        ? 'EMO10YOU01'
+        : previewPlanTheme.key === 'normal_50'
+        ? 'EMO50YOU01'
+        : previewPlanTheme.key === 'normal_100'
+        ? 'EMO100PRO1'
+        : previewPlanTheme.key === 'fast_100'
+        ? 'EMO100SLV1'
+        : previewPlanTheme.key === 'fast_500'
+        ? 'EMO500GLD1'
+        : 'EMO1KPLT01';
+
+    return (
+      <div className="w-full max-w-md mx-auto">
+        <div
+          className={`w-full bg-white ${
+            isModal ? '' : 'rounded-3xl shadow-xl border border-slate-200 p-4 sm:p-6'
+          } text-left`}
+        >
+          {/* Header */}
+          <div className="flex items-center gap-3 pb-4 border-b border-slate-100">
+            <EmoLogo variant="badge" size={46} />
+            <div className="min-w-0">
+              <h3 className="text-base sm:text-lg font-black text-slate-900 leading-tight flex items-center gap-1.5 flex-wrap">
+                <EmoneyOSpan size="base" />
+                <span>डिजिटल आईडी कार्ड</span>
+              </h3>
+              <p className="text-xs text-slate-600 mt-0.5 leading-snug">
+                स्पॉन्सर का ID कार्ड देखें या खुद रजिस्टर कर अपना कार्ड पाएं
+              </p>
+            </div>
+          </div>
+
+          {/* Step 1: Enter Sponsor ID */}
+          <form onSubmit={handleSearchSubmit} className="mt-4">
+            <label className="block text-xs font-extrabold text-slate-800 mb-1.5 flex items-center gap-1.5">
+              <Search className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+              <span>स्पॉन्सर ID दर्ज करें (Sponsor ID है तो)</span>
+            </label>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                placeholder="जैसे: EMO10ADMIN01 या @username"
+                value={searchInput}
+                onChange={(e) => {
+                  setSearchInput(e.target.value.toUpperCase());
+                  if (searchError) setSearchError('');
+                }}
+                className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white text-sm font-bold text-slate-900 placeholder:text-slate-400 placeholder:font-medium focus:outline-hidden focus:ring-2 focus:ring-blue-600 uppercase font-mono"
+              />
+              <button
+                type="submit"
+                disabled={isLoadingSponsor}
+                className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-black text-xs sm:text-sm rounded-xl shadow-md shadow-blue-600/20 transition-all shrink-0 active:scale-95 flex items-center gap-1.5 disabled:opacity-60"
+              >
+                {isLoadingSponsor ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <>
+                    <span>कार्ड देखें</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </>
+                )}
+              </button>
+            </div>
+            {searchError && (
+              <div className="mt-2 p-2.5 rounded-xl bg-rose-50 border border-rose-200 flex items-start gap-2 text-xs font-semibold text-rose-700">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                <span>{searchError}</span>
+              </div>
+            )}
+            <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-slate-500">
+              <span>ऑफिशियल कार्ड देखना चाहते हैं?</span>
+              <button
+                type="button"
+                onClick={() => void loadSponsorById('EMO10ADMIN01', false)}
+                className="font-bold text-blue-700 hover:underline whitespace-nowrap"
+              >
+                हेड ऑफिस ID कार्ड देखें →
+              </button>
+            </div>
+          </form>
+
+          {/* Divider */}
+          <div className="relative my-5">
+            <div className="absolute inset-0 flex items-center">
+              <div className="w-full border-t border-slate-200" />
+            </div>
+            <div className="relative flex justify-center">
+              <span className="bg-white px-3 text-[11px] font-extrabold text-slate-500 uppercase tracking-wide">
+                स्पॉन्सर ID नहीं है?
+              </span>
+            </div>
+          </div>
+
+          {/* Interactive Plan-Tiered Card Preview */}
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-black text-slate-900 flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+                <span>हर प्लान का अलग डिजिटल ID कार्ड</span>
+              </p>
+              <span className="text-[11px] font-extrabold text-slate-600 tabular-nums">
+                {previewPlanTheme.priceLabel}
+              </span>
+            </div>
+
+            {/* 6 Plan Selector Chips */}
+            <div className="grid grid-cols-3 gap-1.5">
+              {PUBLIC_PLAN_THEME_LIST.map((t) => {
+                const active = previewPlanTheme.key === t.key;
+                return (
+                  <button
+                    key={t.key}
+                    type="button"
+                    onClick={() => setPreviewPlanTheme(t)}
+                    className={`px-2 py-1.5 rounded-xl border text-[11px] font-extrabold transition-all text-center leading-tight active:scale-95 ${
+                      active
+                        ? t.chipButtonActiveClass
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    <span className="block tabular-nums">{t.priceLabel}</span>
+                    <span className="block text-[9.5px] font-bold opacity-90 truncate">
+                      {t.tierCode}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Live Compact Plan Card Preview */}
+            <div
+              className={`relative rounded-2xl overflow-hidden border-2 ${previewPlanTheme.borderClass} ${previewPlanTheme.frontBgClass} text-white p-3.5 shadow-lg transition-all duration-300`}
+            >
+              <div
+                className={`absolute top-0 left-0 right-0 h-1 bg-gradient-to-r ${previewPlanTheme.accentStripClass}`}
+              />
+              <div
+                className={`absolute -right-6 -bottom-6 w-28 h-28 rounded-full blur-2xl pointer-events-none ${previewPlanTheme.glowClass}`}
+              />
+
+              <div className="relative z-10 flex items-center justify-between gap-2 pb-2 border-b border-white/15">
+                <div className="flex items-center gap-2 min-w-0">
+                  <EmoLogo variant="badge" size={26} />
+                  <div className="leading-none">
+                    <p className="text-xs font-black rainbow-text">EmoneyO</p>
+                    <p className="text-[8px] font-bold text-amber-200 mt-0.5">
+                      EARN MONEY ONLINE
+                    </p>
+                  </div>
+                </div>
+                <span
+                  className={`text-[9.5px] font-black px-2 py-0.5 rounded-md uppercase tracking-wide whitespace-nowrap ${previewPlanTheme.tierBadgeClass}`}
+                >
+                  {previewPlanTheme.tierCode} • {previewPlanTheme.priceLabel}
+                </span>
+              </div>
+
+              <div className="relative z-10 flex items-center justify-between gap-3 py-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-11 h-11 rounded-full bg-white/15 border-2 border-white/40 flex items-center justify-center text-sm font-black shrink-0">
+                    YOU
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-sm font-black text-white truncate">आपका नाम यहाँ</p>
+                    <p className={`text-[11px] font-mono font-bold ${previewPlanTheme.idTextClass}`}>
+                      {sampleCardId}
+                    </p>
+                    <p className={`text-[10px] font-semibold truncate ${previewPlanTheme.planTextClass}`}>
+                      {previewPlanTheme.tierSubtitle} ({previewPlanTheme.priceLabel})
+                    </p>
+                  </div>
+                </div>
+                <div className="text-right shrink-0">
+                  <span className="inline-flex items-center gap-0.5 text-[9px] font-black bg-emerald-400 text-slate-950 px-1.5 py-0.5 rounded">
+                    <BadgeCheck className="w-2.5 h-2.5" />
+                    SAMPLE
+                  </span>
+                  <p className="text-[8.5px] text-white/75 mt-1 font-medium">
+                    3D + QR + PNG
+                  </p>
+                </div>
+              </div>
+
+              <div className="relative z-10 pt-1.5 border-t border-white/10 flex items-center justify-between text-[9px] text-white/80">
+                <span className="truncate">{previewPlanTheme.categoryLabel}</span>
+                <span className="font-semibold text-white whitespace-nowrap">
+                  रजिस्ट्रेशन पर तुरंत मिलेगा
+                </span>
+              </div>
+            </div>
+
+            {/* Primary & Secondary CTAs */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => onOpenRegister?.(previewPlanTheme.planId, 'EMO10ADMIN01')}
+                className="w-full py-3 px-4 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-slate-950 font-black text-xs sm:text-sm rounded-xl shadow-md shadow-amber-500/25 active:scale-95 transition-all flex items-center justify-center gap-1.5"
+              >
+                <UserPlus className="w-4 h-4 shrink-0" />
+                <span>खुद रजिस्टर करें ({previewPlanTheme.priceLabel})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenLogin?.()}
+                className="w-full py-3 px-4 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs sm:text-sm rounded-xl active:scale-95 transition-all flex items-center justify-center gap-1.5"
+              >
+                <LogIn className="w-4 h-4 shrink-0 text-sky-300" />
+                <span>पहले से ID है? लॉगिन करें</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ==================== CARD DISPLAY VIEW (OWNER OR SPONSOR) ====================
+  const activeFrame: AvatarFrameType = isActualOwner
+    ? selectedFrame
+    : (displayUser.avatarFrame as AvatarFrameType) || activeTheme.defaultFrame;
+  const referralUrl = buildReferralLink(displayUser.memberId);
 
   return (
     <div className="w-full max-w-md mx-auto flex flex-col items-center">
-      {/* Top Banner Notice for Sponsor Card */}
-      {!isActualOwner && (
-        <div className="w-full bg-amber-50 border border-amber-300 rounded-2xl p-3 mb-3 text-left flex items-start gap-2.5 shadow-xs">
-          <ShieldCheck className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-          <div>
-            <p className="text-xs font-bold text-amber-900">
-              यह आपके स्पॉन्सर <span className="underline">{displayUser.name}</span> का डिजिटल पहचान पत्र है।
-            </p>
-            <p className="text-[11px] text-amber-700 mt-0.5">
-              सुरक्षा कारणों से केवल अपना व्यक्तिगत आईडी कार्ड ही डाउनलोड किया जा सकता है। आप इनके साथ अभी जुड़ सकते हैं।
-            </p>
-          </div>
+      {/* Logged-in Member 2-Tab Switcher: My Card vs Sponsor Card */}
+      {user && (
+        <div className="w-full grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-2xl border border-slate-200 mb-3">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('owner');
+              setIsFlipped(false);
+            }}
+            className={`py-2 px-3 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1.5 ${
+              activeTab === 'owner'
+                ? 'bg-white text-slate-900 shadow-xs border border-slate-200'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <BadgeCheck className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+            <span className="truncate">मेरा कार्ड ({ownerTheme?.priceLabel})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('sponsor');
+              setIsFlipped(false);
+            }}
+            className={`py-2 px-3 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1.5 ${
+              activeTab === 'sponsor'
+                ? 'bg-white text-slate-900 shadow-xs border border-slate-200'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Crown className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+            <span className="truncate">स्पॉन्सर कार्ड</span>
+          </button>
         </div>
       )}
 
-      {/* Frame Selector & Privacy Settings Toolbar (Only for Card Owner) */}
+      {/* Sponsor Context Strip (when viewing a Sponsor's card) */}
+      {!isActualOwner && (
+        <div className="w-full bg-amber-50 border border-amber-200 rounded-2xl px-3.5 py-2.5 mb-3 flex items-center justify-between gap-2 text-left">
+          <div className="flex items-start gap-2 min-w-0">
+            <ShieldCheck className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <p className="text-xs font-extrabold text-amber-950 truncate">
+                सत्यापित स्पॉन्सर कार्ड: {displayUser.name}
+              </p>
+              <p className="text-[11px] text-amber-800 leading-snug">
+                निजी जानकारी सुरक्षा हेतु मास्क्ड (Masked) है।
+              </p>
+            </div>
+          </div>
+          {!user && (
+            <button
+              type="button"
+              onClick={() => {
+                setSponsorCard(null);
+                setSearchError('');
+                setShowChangeSponsorForm(false);
+              }}
+              className="px-2.5 py-1.5 rounded-lg bg-white border border-amber-300 text-amber-900 text-[11px] font-bold hover:bg-amber-100 whitespace-nowrap shrink-0 flex items-center gap-1"
+            >
+              <ArrowLeft className="w-3 h-3" />
+              <span>बदलें</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Active Plan Tier Summary Line */}
+      <div className="w-full flex items-center justify-between gap-2 px-1 mb-2">
+        <span className="text-[11px] font-extrabold text-slate-700 flex items-center gap-1.5">
+          <Crown className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+          <span>{activeTheme.tierLabelHi}</span>
+          <span className="text-slate-400">•</span>
+          <span className="text-blue-700 tabular-nums">{activeTheme.priceLabel}</span>
+        </span>
+        <button
+          type="button"
+          onClick={() => setIsFlipped((prev) => !prev)}
+          className="text-[11px] font-bold text-slate-600 hover:text-blue-700 flex items-center gap-1"
+        >
+          <RotateCw className="w-3 h-3" />
+          <span>{isFlipped ? 'सामने देखें' : 'पीछे देखें'}</span>
+        </button>
+      </div>
+
+      {/* Owner Toolbar: 3D Frame Selector & Privacy Settings */}
       {isActualOwner && (
-        <div className="w-full bg-white/95 backdrop-blur-md p-2 rounded-2xl shadow-sm border border-slate-200 mb-3 flex flex-wrap sm:flex-nowrap items-center justify-between gap-1.5 min-w-0">
-          {/* Frame selection (Owner Only) */}
-          <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none min-w-0 flex-1 py-1">
+        <div className="w-full bg-white p-2 rounded-2xl shadow-xs border border-slate-200 mb-3 flex items-center justify-between gap-2 min-w-0">
+          <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none min-w-0 flex-1 py-0.5">
             {ALL_AVATAR_FRAMES.map((f) => (
               <button
                 key={f.id}
@@ -909,9 +943,9 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
                   }
                 }}
                 title={f.desc}
-                className={`px-2.5 py-1 rounded-xl text-[10px] font-black whitespace-nowrap transition-all flex items-center gap-1 shrink-0 ${
+                className={`px-2.5 py-1 rounded-xl text-[10.5px] font-extrabold whitespace-nowrap transition-all flex items-center gap-1 shrink-0 ${
                   selectedFrame === f.id
-                    ? 'bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 text-white shadow-md ring-2 ring-blue-400'
+                    ? 'bg-slate-900 text-amber-300 shadow-xs'
                     : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                 }`}
               >
@@ -921,195 +955,230 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
             ))}
           </div>
 
-          {/* Privacy Settings Trigger Button */}
           <button
+            type="button"
             onClick={() => setShowPrivacyPanel(true)}
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-slate-900 text-amber-300 hover:bg-slate-800 shadow-xs active:scale-95 transition-all shrink-0 ml-auto"
+            className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-slate-900 text-amber-300 hover:bg-slate-800 active:scale-95 transition-all shrink-0"
           >
-            <Lock className="w-3.5 h-3.5 text-amber-300" />
-            <span>गोपनीयता सेटिंग्स</span>
-            {(privacyToggles.hidePhone || privacyToggles.hidePayment || privacyToggles.hideEmail) && (
-              <span className="w-2 h-2 rounded-full bg-emerald-400 ml-0.5" />
-            )}
+            <Lock className="w-3 h-3" />
+            <span>प्राइवेसी</span>
           </button>
         </div>
       )}
 
-      {/* 3D Flip Card Container */}
+      {/* ==================== 3D FLIP PLAN-TIERED ID CARD ==================== */}
       <div
         className="w-full perspective-1000 select-none cursor-pointer"
-        onClick={() => setIsFlipped(!isFlipped)}
+        onClick={() => setIsFlipped((prev) => !prev)}
       >
         <div
-          ref={cardRef}
-          className={`relative w-full aspect-[1.58/1] min-h-[245px] sm:min-h-[265px] transition-transform duration-700 transform-style-3d ${
+          className={`relative w-full min-h-[268px] sm:min-h-[286px] transition-transform duration-700 transform-style-3d ${
             isFlipped ? 'rotate-y-180' : ''
           }`}
         >
-          {/* ==================== FRONT OF ID CARD ==================== */}
-          <div className="absolute inset-0 backface-hidden rounded-3xl overflow-hidden shadow-2xl border-2 border-amber-400 bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900 text-white p-3.5 sm:p-5 flex flex-col justify-between">
-            {/* Background Watermark Logo */}
+          {/* ---------- FRONT FACE ---------- */}
+          <div
+            className={`absolute inset-0 backface-hidden rounded-3xl overflow-hidden shadow-2xl border-2 ${activeTheme.borderClass} ${activeTheme.frontBgClass} text-white p-3.5 sm:p-5 flex flex-col justify-between`}
+          >
+            {/* Plan Accent Top Bar */}
+            <div
+              className={`absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r ${activeTheme.accentStripClass}`}
+            />
+            {/* Ambient Plan Glow & Watermark */}
+            <div
+              className={`absolute -right-10 -bottom-10 w-44 h-44 rounded-full blur-3xl pointer-events-none ${activeTheme.glowClass}`}
+            />
             <div className="absolute -right-8 -bottom-8 pointer-events-none opacity-10">
-              <EmoLogo variant="badge" size={240} />
+              <EmoLogo variant="badge" size={200} />
             </div>
 
-            {/* Top Bar */}
-            <div className="relative z-10 flex items-center justify-between border-b border-white/15 pb-2.5">
-              <EmoLogo variant="idcard" />
-              <div className="flex items-center gap-1.5">
+            {/* Top Header Row */}
+            <div className="relative z-10 flex items-center justify-between gap-2 border-b border-white/15 pb-2 pt-0.5">
+              <EmoLogo variant="idcard" size={32} />
+              <div className="flex flex-col items-end gap-1 shrink-0">
                 <span
-                  className={`text-[10px] font-black px-2 py-0.5 rounded-full uppercase tracking-wider ${
+                  className={`text-[9px] sm:text-[10px] font-black px-2 py-0.5 rounded-md uppercase tracking-wider leading-none ${
                     displayUser.verificationStatus === 'approved'
-                      ? 'bg-emerald-500 text-slate-950'
+                      ? 'bg-emerald-400 text-slate-950'
                       : 'bg-amber-400 text-slate-950'
                   }`}
                 >
-                  {displayUser.verificationStatus === 'approved' ? 'VERIFIED' : 'PENDING'}
+                  {displayUser.verificationStatus === 'approved' ? '✓ VERIFIED' : 'PENDING'}
                 </span>
-                {(privacyToggles.hidePhone || privacyToggles.hidePayment) && (
-                  <span className="text-[9px] bg-slate-800 border border-emerald-400/50 text-emerald-300 font-bold px-1.5 py-0.5 rounded-full flex items-center gap-0.5">
-                    <ShieldCheck className="w-2.5 h-2.5" />
-                    PROTECTED
-                  </span>
-                )}
+                <span
+                  className={`text-[8.5px] sm:text-[9.5px] font-black px-2 py-0.5 rounded-md uppercase tracking-wide leading-none tabular-nums ${activeTheme.tierBadgeClass}`}
+                >
+                  {activeTheme.tierCode} • {activeTheme.priceLabel}
+                </span>
               </div>
             </div>
 
-            {/* Middle Section: Avatar + Details */}
-            <div className="relative z-10 flex items-center gap-3.5 sm:gap-4 my-auto pt-1">
-              {/* Profile Avatar with Dynamic 3D Live Frame */}
+            {/* Middle Body: Avatar + Identity */}
+            <div className="relative z-10 flex items-center gap-3 sm:gap-4 my-auto py-2">
               <LiveAvatarFrame
-                frame={selectedFrame}
+                frame={activeFrame}
                 profilePic={displayUser.profilePic}
                 name={displayUser.name}
-                size="lg"
+                size="md"
                 badge={
-                  <div className="bg-amber-400 text-slate-950 p-1 rounded-full shadow-md">
-                    <ShieldCheck className="w-3.5 h-3.5 stroke-[2.5]" />
+                  <div className={`${activeTheme.avatarBadgeClass} p-1 rounded-full shadow-md`}>
+                    {isActualOwner ? (
+                      <ShieldCheck className="w-3 h-3 stroke-[2.5]" />
+                    ) : (
+                      <Crown className="w-3 h-3 stroke-[2.5]" />
+                    )}
                   </div>
                 }
               />
 
-              {/* User Identity Details */}
-              <div className="flex-1 min-w-0">
-                <h3 className="text-base sm:text-lg font-black text-white truncate tracking-tight">
+              <div className="flex-1 min-w-0 text-left">
+                <h3 className="text-base sm:text-lg font-black text-white truncate leading-tight">
                   {displayUser.name}
                 </h3>
 
-                {/* Member ID with Copy Button */}
+                {/* Member ID + Copy */}
                 <div className="flex items-center gap-1.5 mt-0.5">
-                  <span className="text-xs sm:text-sm font-black text-amber-300 tracking-wider font-mono">
+                  <span
+                    className={`text-xs sm:text-sm font-black tracking-wider font-mono truncate ${activeTheme.idTextClass}`}
+                  >
                     {displayUser.memberId}
                   </span>
                   <button
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      copyToClipboard(displayUser.memberId);
+                      handleCopyMemberId(displayUser.memberId);
                     }}
                     title="आईडी कॉपी करें"
-                    className="p-1 rounded-md bg-white/10 hover:bg-white/25 active:scale-90 transition-all text-amber-300"
+                    className="p-1 rounded-md bg-white/10 hover:bg-white/25 active:scale-90 transition-all text-white shrink-0"
                   >
-                    {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedId ? (
+                      <Check className="w-3 h-3 text-emerald-300" />
+                    ) : (
+                      <Copy className="w-3 h-3" />
+                    )}
                   </button>
                 </div>
 
-                <div className="mt-1 space-y-0.5 text-[11px] font-medium text-slate-300">
-                  <p className="truncate">
-                    <span className="text-slate-400">प्लान:</span>{' '}
-                    <span className="font-bold text-emerald-400">{displayUser.planName || 'EmoneyO Standard'}</span>
+                {/* Plan & Sponsor Info */}
+                <div className="mt-1 space-y-0.5 text-[11px] leading-snug">
+                  <p className="truncate text-white/90">
+                    <span className="text-white/60">प्लान: </span>
+                    <span className={`font-extrabold ${activeTheme.planTextClass}`}>
+                      {displayUser.planName || activeTheme.tierSubtitle}
+                    </span>
                   </p>
-                  <p className="truncate">
-                    <span className="text-slate-400">स्पॉन्सर:</span>{' '}
-                    <span className="font-semibold text-white">{getMaskedSponsor(displayUser.sponsorId)}</span>
+                  <p className="truncate text-white/85 text-[10.5px]">
+                    <span className="text-white/60">
+                      {isActualOwner ? 'स्पॉन्सर: ' : 'स्टेटस: '}
+                    </span>
+                    <span className="font-bold font-mono text-white">
+                      {isActualOwner
+                        ? getMaskedSponsor(displayUser.sponsorId)
+                        : 'AUTHORIZED SPONSOR'}
+                    </span>
                   </p>
-                  {/* Contact / UPI Info with Privacy Masking */}
-                  <p className="truncate text-[10px] text-slate-400 flex items-center gap-1 mt-0.5">
-                    <Phone className="w-2.5 h-2.5 text-slate-400 inline" />
+                  <p className="truncate text-[10px] text-white/75 flex items-center gap-1 font-mono">
+                    <Phone className="w-2.5 h-2.5 shrink-0" />
                     <span>{getMaskedPhone(displayUser.phone)}</span>
-                    <span className="mx-1">|</span>
-                    <CreditCard className="w-2.5 h-2.5 text-slate-400 inline" />
-                    <span>{getMaskedPayment(displayUser.paymentAddress)}</span>
+                    <span className="opacity-50">|</span>
+                    <CreditCard className="w-2.5 h-2.5 shrink-0" />
+                    <span className="truncate">{getMaskedPayment(displayUser.paymentAddress)}</span>
                   </p>
                 </div>
               </div>
             </div>
 
-            {/* Bottom Bar: Personal / Referral QR Code + Instructions */}
-            <div className="relative z-10 flex items-center justify-between border-t border-white/15 pt-2">
-              <div className="flex items-center gap-2">
+            {/* Bottom Row: QR + Clear Platform Contact Strip */}
+            <div className="relative z-10 flex items-center justify-between gap-2 border-t border-white/15 pt-2">
+              <div className="flex items-center gap-2 min-w-0">
                 {qrDataUrl && (
                   <div className="bg-white p-1 rounded-lg shrink-0 shadow-md">
-                    <img src={qrDataUrl} alt="QR Code" className="w-11 h-11 object-contain" />
+                    <img
+                      src={qrDataUrl}
+                      alt="Referral QR Code"
+                      className="w-10 h-10 sm:w-11 sm:h-11 object-contain"
+                    />
                   </div>
                 )}
-                <div className="leading-tight">
-                  <p className="text-[10px] font-black text-amber-300 tracking-wide">
+                <div className="leading-tight text-left min-w-0">
+                  <p className={`text-[10px] font-black tracking-wide truncate ${activeTheme.qrLabelClass}`}>
                     {isActualOwner ? 'रेफरल व अर्निंग QR' : 'स्पॉन्सर जॉइनिंग QR'}
                   </p>
-                  <p className="text-[9px] text-slate-400">
-                    स्कैन करके सीधे जुड़ें
+                  <p className="text-[9px] text-white/80 truncate">
+                    {PLATFORM_OFFICE_DETAILS.brandName} • {helplineEmail}
+                  </p>
+                  <p className="text-[8.5px] text-white/65 truncate">
+                    पटना, बिहार - 800001
                   </p>
                 </div>
               </div>
 
-              <div className="flex items-center gap-1 text-[10px] text-slate-300 bg-white/10 px-2 py-1 rounded-lg">
-                <RotateCw className="w-3 h-3 text-amber-300" />
-                <span>पलटने के लिए टैप करें</span>
+              <div className="flex items-center gap-1 text-[9.5px] font-bold text-white/90 bg-white/10 px-2 py-1 rounded-lg shrink-0 whitespace-nowrap">
+                <RotateCw className="w-3 h-3" />
+                <span>पलटें</span>
               </div>
             </div>
           </div>
 
-          {/* ==================== BACK OF ID CARD ==================== */}
-          <div className="absolute inset-0 backface-hidden rotate-y-180 rounded-3xl overflow-hidden shadow-2xl border-2 border-blue-400 bg-gradient-to-br from-slate-900 via-slate-800 to-blue-950 text-white p-3.5 sm:p-5 flex flex-col justify-between">
-            {/* Back Header */}
-            <div className="flex items-center justify-between border-b border-white/15 pb-2">
-              <span className="text-xs font-black text-amber-300 uppercase tracking-widest">
-                नियम व शर्तें एवं हेल्पलाइन (RULES & SUPPORT)
+          {/* ---------- BACK FACE ---------- */}
+          <div
+            className={`absolute inset-0 backface-hidden rotate-y-180 rounded-3xl overflow-hidden shadow-2xl border-2 ${activeTheme.backBorderClass} ${activeTheme.backBgClass} text-white p-3.5 sm:p-5 flex flex-col justify-between text-left`}
+          >
+            <div
+              className={`absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r ${activeTheme.accentStripClass}`}
+            />
+
+            <div className="flex items-center justify-between gap-2 border-b border-white/15 pb-2 pt-0.5">
+              <span className={`text-[10.5px] sm:text-xs font-black uppercase tracking-wide ${activeTheme.qrLabelClass}`}>
+                नियम, पता एवं शिकायत डेस्क
               </span>
-              <span className="text-[10px] text-slate-400 font-mono">
-                EMONEYO-OFFICIAL-AUTH
+              <span className="text-[9.5px] font-mono font-bold text-white/80">
+                {activeTheme.tierCode} • {activeTheme.priceLabel}
               </span>
             </div>
 
-            {/* Rules and Information */}
-            <div className="text-[10px] sm:text-[11px] text-slate-300 space-y-1.5 my-auto leading-relaxed">
-              <div className="flex items-start gap-1.5">
-                <span className="text-amber-400 font-bold">•</span>
-                <span>यह डिजिटल कार्ड EmoneyO (EARN MONEY ONLINE) सोशल नेटवर्किंग प्लेटफॉर्म के अधिकृत सदस्य की पहचान है।</span>
-              </div>
-              <div className="flex items-start gap-1.5">
-                <span className="text-amber-400 font-bold">•</span>
-                <span>एडमिन वेरिफिकेशन के बाद ही रेफरल लिंक और डाउनलाइन अर्निंग एक्टिव होती है।</span>
-              </div>
-              <div className="flex items-start gap-1.5">
-                <span className="text-amber-400 font-bold">•</span>
-                <span>गोपनीयता नीति: सदस्य के संपर्क व भुगतान विवरण इच्छानुसार सुरक्षित किए गए हैं।</span>
-              </div>
-              <div className="flex items-start gap-1.5">
-                <span className="text-amber-400 font-bold">•</span>
-                <span>हेल्पलाइन: <span className="font-semibold text-white">newuserhelpline@gmail.com</span></span>
-              </div>
+            <div className="text-[10.5px] sm:text-[11px] text-white/90 space-y-1.5 my-auto leading-snug py-1">
+              <p>
+                <strong className="text-white">प्लेटफॉर्म:</strong>{' '}
+                {PLATFORM_OFFICE_DETAILS.legalName} ({PLATFORM_OFFICE_DETAILS.brandName})
+              </p>
+              <p className="flex items-start gap-1.5">
+                <MapPin className="w-3.5 h-3.5 text-amber-300 shrink-0 mt-0.5" />
+                <span>
+                  <strong className="text-white">पता:</strong> {PLATFORM_OFFICE_DETAILS.fullAddress}
+                </span>
+              </p>
+              <p className="flex items-start gap-1.5 break-all">
+                <Mail className="w-3.5 h-3.5 text-sky-300 shrink-0 mt-0.5" />
+                <span>
+                  <strong className="text-white">हेल्पलाइन / शिकायत:</strong> {helplineEmail}
+                </span>
+              </p>
+              <p className="text-[10px] text-white/75 pt-0.5">
+                • Telegram सपोर्ट: <strong className="text-white">{PLATFORM_OFFICE_DETAILS.telegramHandle}</strong> • निजी डेटा गोपनीयता नीति के अंतर्गत सुरक्षित है।
+              </p>
             </div>
 
-            {/* Bottom Bar: Barcode Mock & Back Tap */}
-            <div className="border-t border-white/15 pt-2 flex items-center justify-between">
-              <div className="flex flex-col">
-                <div className="flex items-center gap-0.5 h-6">
-                  {[...Array(34)].map((_, i) => (
+            <div className="border-t border-white/15 pt-2 flex items-center justify-between gap-2">
+              <div className="flex flex-col min-w-0">
+                <div className="flex items-center gap-0.5 h-5">
+                  {[...Array(28)].map((_, i) => (
                     <div
                       key={i}
-                      className={`h-full ${i % 3 === 0 ? 'w-1 bg-white' : i % 2 === 0 ? 'w-0.5 bg-slate-300' : 'w-1.5 bg-white'}`}
+                      className={`h-full ${
+                        i % 3 === 0 ? 'w-1 bg-white' : i % 2 === 0 ? 'w-0.5 bg-white/50' : 'w-1.5 bg-white/90'
+                      }`}
                     />
                   ))}
                 </div>
-                <span className="text-[9px] font-mono text-slate-400 tracking-widest mt-0.5">
-                  {displayUser.memberId}-VALID
+                <span className="text-[9px] font-mono text-white/75 tracking-wider mt-0.5 truncate">
+                  {displayUser.memberId}-VERIFIED
                 </span>
               </div>
 
-              <div className="flex items-center gap-1 text-[10px] text-slate-300 bg-white/10 px-2 py-1 rounded-lg">
-                <RotateCw className="w-3 h-3 text-blue-300" />
+              <div className="flex items-center gap-1 text-[9.5px] font-bold text-white/90 bg-white/10 px-2 py-1 rounded-lg shrink-0 whitespace-nowrap">
+                <RotateCw className="w-3 h-3" />
                 <span>सामने देखें</span>
               </div>
             </div>
@@ -1117,123 +1186,182 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
         </div>
       </div>
 
-      {/* Action Buttons Below Card */}
-      <div className="w-full mt-4 flex flex-col gap-2.5">
+      {/* ==================== ACTION BUTTONS BELOW CARD ==================== */}
+      <div className="w-full mt-3.5 space-y-2.5">
         {isActualOwner ? (
-          <div className="flex items-center gap-2">
-            <button
-              onClick={handleDownloadCard}
-              disabled={isDownloading}
-              className="flex-1 flex items-center justify-center gap-2 py-3 px-4 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-black text-xs sm:text-sm rounded-xl shadow-lg shadow-blue-500/25 active:scale-95 transition-all disabled:opacity-50"
-            >
-              <Download className="w-4 h-4" />
-              {isDownloading ? 'कार्ड डाउनलोड हो रहा है...' : 'प्रीमियम आईडी कार्ड डाउनलोड करें (PNG)'}
-            </button>
-            <button
-              onClick={() => copyToClipboard(displayUser.memberId)}
-              className="px-3.5 py-3 bg-white border border-slate-300 rounded-xl hover:bg-slate-50 text-slate-700 text-xs font-bold flex items-center gap-1.5 shadow-xs"
-              title="मेंबर आईडी कॉपी करें"
-            >
-              {copied ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
-              कॉपी
-            </button>
-          </div>
-        ) : (
-          <div className="flex flex-col gap-2">
-            {/* If viewing sponsor card, show WhatsApp Contact Request and Register */}
-            <div className="flex gap-2">
+          <>
+            <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => copySponsorLink(displayUser.memberId)}
-                className="flex-1 py-2.5 px-3 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-md transition-all active:scale-95 flex items-center justify-center gap-1.5"
+                onClick={handleDownloadCard}
+                disabled={isDownloading}
+                className="flex-1 flex items-center justify-center gap-2 py-3 px-4 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-black text-xs sm:text-sm rounded-xl shadow-md shadow-blue-500/20 active:scale-95 transition-all disabled:opacity-50"
               >
-                {sponsorCopiedLink ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{sponsorCopiedLink ? 'स्पॉन्सर लिंक कॉपी हो गया!' : 'स्पॉन्सर लिंक कॉपी करें'}</span>
+                <Download className="w-4 h-4 shrink-0" />
+                <span>
+                  {isDownloading
+                    ? 'कार्ड बन रहा है...'
+                    : `${activeTheme.tierCode} कार्ड डाउनलोड (PNG)`}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleCopyMemberId(displayUser.memberId)}
+                className="px-3.5 py-3 bg-white border border-slate-300 rounded-xl hover:bg-slate-50 text-slate-800 text-xs font-bold flex items-center gap-1.5 shrink-0"
+                title="मेंबर आईडी कॉपी करें"
+              >
+                {copiedId ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
+                <span>{copiedId ? 'कॉपी' : 'ID'}</span>
               </button>
             </div>
+            <button
+              type="button"
+              onClick={() => handleCopyReferralLink(displayUser.memberId)}
+              className="w-full py-2.5 px-3 bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-800 font-bold text-xs rounded-xl transition-all flex items-center justify-center gap-1.5"
+            >
+              {copiedLink ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-600" />
+                  <span className="text-emerald-700">आपका रेफरल लिंक कॉपी हो गया!</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5 text-blue-600" />
+                  <span>अपना रेफरल लिंक कॉपी करें (?ref={displayUser.memberId})</span>
+                </>
+              )}
+            </button>
+          </>
+        ) : (
+          <>
+            {/* Primary Join button for guests viewing sponsor's card */}
+            {!user && (
+              <button
+                type="button"
+                onClick={() => handleJoinWithDisplayedSponsor(displayUser.memberId)}
+                className="w-full py-3.5 px-4 bg-gradient-to-r from-amber-500 via-amber-400 to-orange-400 hover:from-amber-600 hover:to-orange-500 text-slate-950 font-black text-xs sm:text-sm rounded-xl shadow-lg shadow-amber-500/25 active:scale-95 transition-all flex items-center justify-center gap-2"
+              >
+                <UserPlus className="w-4 h-4 shrink-0" />
+                <span>इस स्पॉन्सर से जुड़ें और अपना कार्ड पाएं</span>
+                <ArrowRight className="w-4 h-4 shrink-0" />
+              </button>
+            )}
 
-            <div className={user ? 'grid grid-cols-1 gap-2' : 'grid grid-cols-2 gap-2'}>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => handleCopyReferralLink(displayUser.memberId)}
+                className="py-2.5 px-3 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl active:scale-95 transition-all flex items-center justify-center gap-1.5"
+              >
+                {copiedLink ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                    <span>लिंक कॉपी हुआ</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5 shrink-0" />
+                    <span>रेफरल लिंक कॉपी</span>
+                  </>
+                )}
+              </button>
+
               <a
-                href={`https://wa.me/?text=${encodeURIComponent(`नमस्ते, मैं EmoneyO प्लेटफॉर्म में आपकी स्पॉन्सर आईडी ${displayUser.memberId} से जुड़ना चाहता हूँ।`)}`}
+                href={`https://wa.me/?text=${encodeURIComponent(
+                  `नमस्ते, मैं EmoneyO प्लेटफॉर्म में स्पॉन्सर आईडी ${displayUser.memberId} के माध्यम से जुड़ना चाहता हूँ। लिंक: ${referralUrl}`
+                )}`}
                 target="_blank"
                 rel="noreferrer"
-                className="flex items-center justify-center gap-1.5 py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-md transition-all active:scale-95"
+                className="py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl active:scale-95 transition-all flex items-center justify-center gap-1.5"
               >
-                <MessageCircle className="w-4 h-4" />
-                व्हाट्सप्प रिक्वेस्ट भेजें
+                <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                <span>WhatsApp संपर्क</span>
               </a>
-              {!user && (
-                <button
-                  onClick={onOpenRegister}
-                  className="flex items-center justify-center gap-1.5 py-2.5 px-3 bg-amber-500 hover:bg-amber-600 text-white font-black text-xs rounded-xl shadow-md transition-all active:scale-95"
-                >
-                  <ExternalLink className="w-4 h-4" />
-                  इनके साथ रजिस्टर करें
-                </button>
-              )}
             </div>
-            <p className="text-[11px] text-slate-500 text-center font-medium">
-              🔒 सुरक्षा नीति: स्पॉन्सर का आईडी कार्ड डाउनलोड नहीं किया जा सकता।
+
+            {!user && (
+              <div className="flex items-center justify-between gap-2 pt-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setShowChangeSponsorForm((prev) => !prev)}
+                  className="font-bold text-blue-700 hover:underline flex items-center gap-1"
+                >
+                  <Search className="w-3.5 h-3.5" />
+                  <span>{showChangeSponsorForm ? 'खोज बंद करें' : 'दूसरा स्पॉन्सर खोजें'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenLogin?.()}
+                  className="font-bold text-slate-600 hover:text-slate-900"
+                >
+                  पहले से ID है? लॉगिन →
+                </button>
+              </div>
+            )}
+
+            <p className="text-[11px] text-slate-500 text-center">
+              सुरक्षा नीति: केवल अपना व्यक्तिगत आईडी कार्ड ही PNG में डाउनलोड किया जा सकता है।
             </p>
-          </div>
+          </>
         )}
-      </div>
 
-      {/* Quick Sponsor Search Box (Always Available) */}
-      <div className="w-full bg-slate-50 border border-slate-200 rounded-2xl p-3 mt-3 text-left shadow-xs">
-        <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1 flex items-center justify-between">
-          <span className="flex items-center gap-1.5">
-            <Search className="w-3.5 h-3.5 text-blue-600" />
-            <span>अन्य स्पॉन्सर का मास्क्ड कार्ड खोजें</span>
-          </span>
-          <span className="text-[10px] text-amber-600 font-extrabold uppercase bg-amber-100 px-1.5 py-0.5 rounded-md">
-            MASKED VIEW
-          </span>
-        </label>
-        <form onSubmit={handleSearchSponsor} className="flex gap-2">
-          <input
-            type="text"
-            placeholder="स्पॉन्सर आईडी डालें (जैसे EMO10ADMIN01)..."
-            value={searchSponsorInput}
-            onChange={(e) => setSearchSponsorInput(e.target.value.toUpperCase())}
-            className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold focus:outline-hidden focus:ring-2 focus:ring-blue-500 uppercase bg-white font-mono"
-          />
-          <button
-            type="submit"
-            disabled={isSearching}
-            className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-md transition-all shrink-0 active:scale-95 flex items-center gap-1"
+        {/* Inline Sponsor Lookup Bar (collapsed toggle for guests viewing a card, or always compact under Sponsor tab for members) */}
+        {(showChangeSponsorForm || (user && activeTab === 'sponsor')) && (
+          <form
+            onSubmit={handleSearchSubmit}
+            className="w-full bg-slate-50 border border-slate-200 rounded-2xl p-3 text-left"
           >
-            <Search className="w-3.5 h-3.5" />
-            <span>{isSearching ? '...' : 'सर्च'}</span>
-          </button>
-        </form>
-        {searchError && (
-          <p className="text-xs text-rose-600 font-semibold mt-1.5">{searchError}</p>
+            <label className="block text-[11px] font-extrabold text-slate-700 mb-1.5">
+              अन्य स्पॉन्सर आईडी का कार्ड देखें
+            </label>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                placeholder="स्पॉन्सर ID डालें (जैसे EMO10ADMIN01)"
+                value={searchInput}
+                onChange={(e) => {
+                  setSearchInput(e.target.value.toUpperCase());
+                  if (searchError) setSearchError('');
+                }}
+                className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold uppercase font-mono focus:outline-hidden focus:ring-2 focus:ring-blue-600"
+              />
+              <button
+                type="submit"
+                disabled={isLoadingSponsor}
+                className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl shrink-0 flex items-center gap-1"
+              >
+                {isLoadingSponsor ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
+                <span>खोजें</span>
+              </button>
+            </div>
+            {searchError && (
+              <p className="text-xs text-rose-600 font-semibold mt-1.5">{searchError}</p>
+            )}
+          </form>
         )}
       </div>
 
-      {/* ==================== PRIVACY SETTINGS PANEL MODAL ==================== */}
-      {showPrivacyPanel && (
+      {/* ==================== PRIVACY SETTINGS MODAL (OWNER ONLY) ==================== */}
+      {showPrivacyPanel && isActualOwner && (
         <div className="fixed inset-0 z-60 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-xs animate-in fade-in">
-          <div className="bg-white rounded-3xl shadow-2xl max-w-sm w-full overflow-hidden flex flex-col border border-slate-200">
-            {/* Panel Header */}
-            <div className="bg-gradient-to-r from-slate-900 to-blue-950 px-4 py-3.5 text-white flex items-center justify-between">
+          <div className="bg-white rounded-3xl shadow-2xl max-w-sm w-full overflow-hidden flex flex-col border border-slate-200 text-left">
+            <div className="bg-slate-900 px-4 py-3.5 text-white flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Lock className="w-4 h-4 text-amber-300" />
                 <h3 className="font-black text-sm">आईडी कार्ड गोपनीयता सेटिंग्स</h3>
               </div>
               <button
+                type="button"
                 onClick={() => setShowPrivacyPanel(false)}
-                className="p-1 rounded-full hover:bg-white/20 text-white transition-colors"
+                className="p-1 rounded-full hover:bg-white/20 text-white"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            {/* Panel Body */}
-            <div className="p-4 sm:p-5 space-y-3.5">
-              <p className="text-xs text-slate-600 leading-relaxed font-medium">
-                चुनें कि आपके सार्वजनिक डिजिटल आईडी कार्ड और डाउनलोड कॉपी पर कौन सी जानकारी दिखेगी और कौन सी छुपाई जाएगी:
+            <div className="p-4 space-y-3">
+              <p className="text-xs text-slate-600 leading-relaxed">
+                चुनें कि आपके डिजिटल आईडी कार्ड और PNG डाउनलोड पर कौन सी जानकारी छुपाई जाए:
               </p>
 
               {privacySuccessMsg && (
@@ -1243,16 +1371,13 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
                 </div>
               )}
 
-              {/* Toggle 1: Mobile Number */}
-              <div className="flex items-center justify-between p-3 bg-slate-50 rounded-2xl border border-slate-200">
-                <div className="flex items-start gap-2.5">
+              <label className="flex items-center justify-between p-3 bg-slate-50 rounded-xl border border-slate-200 cursor-pointer">
+                <div className="flex items-start gap-2.5 min-w-0 pr-2">
                   <Phone className="w-4 h-4 text-blue-600 mt-0.5 shrink-0" />
-                  <div>
-                    <p className="text-xs font-extrabold text-slate-800">मोबाइल नंबर छुपाएं</p>
-                    <p className="text-[10px] text-slate-500 font-medium">
-                      {privacyToggles.hidePhone
-                        ? `कार्ड पर दिखेगा: ${getMaskedPhone(displayUser.phone)}`
-                        : `कार्ड पर पूरा नंबर दिखेगा: ${displayUser.phone}`}
+                  <div className="min-w-0">
+                    <p className="text-xs font-extrabold text-slate-900">मोबाइल नंबर छुपाएं</p>
+                    <p className="text-[11px] text-slate-600 truncate">
+                      {privacyToggles.hidePhone ? getMaskedPhone(displayUser.phone) : displayUser.phone}
                     </p>
                   </div>
                 </div>
@@ -1262,20 +1387,19 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
                   onChange={(e) =>
                     setPrivacyToggles((prev) => ({ ...prev, hidePhone: e.target.checked }))
                   }
-                  className="w-5 h-5 accent-blue-600 rounded cursor-pointer"
+                  className="w-5 h-5 accent-blue-600 shrink-0"
                 />
-              </div>
+              </label>
 
-              {/* Toggle 2: UPI / Payment Address */}
-              <div className="flex items-center justify-between p-3 bg-slate-50 rounded-2xl border border-slate-200">
-                <div className="flex items-start gap-2.5">
+              <label className="flex items-center justify-between p-3 bg-slate-50 rounded-xl border border-slate-200 cursor-pointer">
+                <div className="flex items-start gap-2.5 min-w-0 pr-2">
                   <CreditCard className="w-4 h-4 text-emerald-600 mt-0.5 shrink-0" />
-                  <div>
-                    <p className="text-xs font-extrabold text-slate-800">UPI / पेमेंट पता छुपाएं</p>
-                    <p className="text-[10px] text-slate-500 font-medium">
+                  <div className="min-w-0">
+                    <p className="text-xs font-extrabold text-slate-900">UPI / पेमेंट पता छुपाएं</p>
+                    <p className="text-[11px] text-slate-600 truncate">
                       {privacyToggles.hidePayment
-                        ? `कार्ड पर दिखेगा: ${getMaskedPayment(displayUser.paymentAddress)}`
-                        : `कार्ड पर पूरा UPI पता दिखेगा: ${displayUser.paymentAddress}`}
+                        ? getMaskedPayment(displayUser.paymentAddress)
+                        : displayUser.paymentAddress}
                     </p>
                   </div>
                 </div>
@@ -1285,20 +1409,17 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
                   onChange={(e) =>
                     setPrivacyToggles((prev) => ({ ...prev, hidePayment: e.target.checked }))
                   }
-                  className="w-5 h-5 accent-emerald-600 rounded cursor-pointer"
+                  className="w-5 h-5 accent-blue-600 shrink-0"
                 />
-              </div>
+              </label>
 
-              {/* Toggle 3: Email Address */}
-              <div className="flex items-center justify-between p-3 bg-slate-50 rounded-2xl border border-slate-200">
-                <div className="flex items-start gap-2.5">
+              <label className="flex items-center justify-between p-3 bg-slate-50 rounded-xl border border-slate-200 cursor-pointer">
+                <div className="flex items-start gap-2.5 min-w-0 pr-2">
                   <Mail className="w-4 h-4 text-amber-600 mt-0.5 shrink-0" />
-                  <div>
-                    <p className="text-xs font-extrabold text-slate-800">ईमेल पता मास्क करें</p>
-                    <p className="text-[10px] text-slate-500 font-medium">
-                      {privacyToggles.hideEmail
-                        ? `सुरक्षित दिखेगा: ${getMaskedEmail(displayUser.email)}`
-                        : `पूरा ईमेल दिखेगा: ${displayUser.email}`}
+                  <div className="min-w-0">
+                    <p className="text-xs font-extrabold text-slate-900">ईमेल पता मास्क करें</p>
+                    <p className="text-[11px] text-slate-600 truncate">
+                      {privacyToggles.hideEmail ? getMaskedEmail(displayUser.email) : displayUser.email}
                     </p>
                   </div>
                 </div>
@@ -1308,20 +1429,19 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
                   onChange={(e) =>
                     setPrivacyToggles((prev) => ({ ...prev, hideEmail: e.target.checked }))
                   }
-                  className="w-5 h-5 accent-amber-600 rounded cursor-pointer"
+                  className="w-5 h-5 accent-blue-600 shrink-0"
                 />
-              </div>
+              </label>
 
-              {/* Toggle 4: Sponsor ID */}
-              <div className="flex items-center justify-between p-3 bg-slate-50 rounded-2xl border border-slate-200">
-                <div className="flex items-start gap-2.5">
+              <label className="flex items-center justify-between p-3 bg-slate-50 rounded-xl border border-slate-200 cursor-pointer">
+                <div className="flex items-start gap-2.5 min-w-0 pr-2">
                   <UserCheck className="w-4 h-4 text-indigo-600 mt-0.5 shrink-0" />
-                  <div>
-                    <p className="text-xs font-extrabold text-slate-800">स्पॉन्सर विवरण मास्क करें</p>
-                    <p className="text-[10px] text-slate-500 font-medium">
+                  <div className="min-w-0">
+                    <p className="text-xs font-extrabold text-slate-900">स्पॉन्सर ID मास्क करें</p>
+                    <p className="text-[11px] text-slate-600 truncate">
                       {privacyToggles.hideSponsor
-                        ? `सुरक्षित दिखेगा: ${getMaskedSponsor(displayUser.sponsorId)}`
-                        : `पूरा स्पॉन्सर आईडी दिखेगा: ${displayUser.sponsorId}`}
+                        ? getMaskedSponsor(displayUser.sponsorId)
+                        : displayUser.sponsorId}
                     </p>
                   </div>
                 </div>
@@ -1331,17 +1451,16 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
                   onChange={(e) =>
                     setPrivacyToggles((prev) => ({ ...prev, hideSponsor: e.target.checked }))
                   }
-                  className="w-5 h-5 accent-indigo-600 rounded cursor-pointer"
+                  className="w-5 h-5 accent-blue-600 shrink-0"
                 />
-              </div>
+              </label>
             </div>
 
-            {/* Panel Footer */}
             <div className="p-3 bg-slate-100 border-t border-slate-200 flex gap-2">
               <button
                 type="button"
                 onClick={() => setShowPrivacyPanel(false)}
-                className="flex-1 py-2.5 rounded-xl border border-slate-300 text-slate-700 text-xs font-bold hover:bg-slate-200 transition-colors"
+                className="flex-1 py-2.5 rounded-xl border border-slate-300 text-slate-700 text-xs font-bold hover:bg-slate-200"
               >
                 रद्द करें
               </button>
@@ -1349,17 +1468,14 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
                 type="button"
                 disabled={isSavingPrivacy}
                 onClick={handleSavePrivacySettings}
-                className="flex-1 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black shadow-md transition-all active:scale-95 disabled:opacity-50"
+                className="flex-1 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black disabled:opacity-50"
               >
-                {isSavingPrivacy ? 'सहेज रहे हैं...' : 'सेटिंग्स लागू करें'}
+                {isSavingPrivacy ? 'सहेज रहे...' : 'सेटिंग्स सेव करें'}
               </button>
             </div>
           </div>
         </div>
       )}
-
-      {/* Searched Sponsor Masked ID Card Pop-up Modal */}
-      {renderSponsorModal()}
     </div>
   );
 };

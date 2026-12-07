@@ -45,21 +45,16 @@ export const EmoLogo: React.FC<EmoLogoProps> = ({
   // 3D Digital ID Card Logo with Rainbow Brandmark
   if (variant === 'idcard') {
     return (
-      <div className={`flex items-center gap-2.5 select-none ${className}`}>
-        {renderEmblem(size || 40, 'ring-2 ring-amber-300 shadow-amber-500/30')}
-        <div className="flex flex-col text-left leading-none">
-          <div className="flex items-center gap-1.5">
-            <span className="font-black text-xl tracking-tight rainbow-text">
+      <div className={`flex items-center gap-2 select-none min-w-0 ${className}`}>
+        {renderEmblem(size || 34, 'ring-2 ring-amber-300 shadow-amber-500/30')}
+        <div className="flex flex-col text-left leading-none min-w-0">
+          <div className="flex items-center gap-1">
+            <span className="font-black text-base sm:text-lg tracking-tight rainbow-text whitespace-nowrap">
               EmoneyO
             </span>
-            <span className="text-[9px] bg-gradient-to-r from-amber-400 via-orange-500 to-amber-500 text-slate-950 font-black px-1.5 py-0.5 rounded shadow-xs uppercase tracking-wider">
-              OFFICIAL
-            </span>
           </div>
-          <span className="text-[10px] font-bold text-amber-200 tracking-tight mt-0.5 flex items-center gap-1">
-            <span>EARN MONEY ONLINE</span>
-            <span className="inline-block w-1 h-1 rounded-full bg-emerald-400"></span>
-            <span className="text-[9px] text-blue-200">AI NETWORK</span>
+          <span className="text-[8.5px] sm:text-[9.5px] font-bold text-amber-200 tracking-tight mt-0.5 whitespace-nowrap">
+            EARN MONEY ONLINE
           </span>
         </div>
       </div>

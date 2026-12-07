@@ -33,6 +33,7 @@ interface HeaderProps {
   onOpenLegalCompany?: (tab: 'about' | 'services' | 'contact' | 'privacy' | 'terms' | 'disclaimer') => void;
   onLogout: () => void;
   settings: SystemSettings;
+  hasActiveSponsor?: boolean;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -47,6 +48,7 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenLegalCompany,
   onLogout,
   settings,
+  hasActiveSponsor = false,
 }) => {
   const [isMoreMenuOpen, setIsMoreMenuOpen] = useState<boolean>(false);
 
@@ -65,12 +67,19 @@ export const Header: React.FC<HeaderProps> = ({
         <div className="flex items-center gap-1 sm:gap-2 shrink-0 min-w-0">
           {/* 1. ID Card Button */}
           <button
+            type="button"
             onClick={onOpenIdCard}
-            className="flex items-center gap-1 px-1.5 sm:px-3 py-1.5 rounded-xl text-[10px] sm:text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 transition-all active:scale-95 shrink-0 border border-slate-200"
-            title="Digital ID Card"
+            className="relative flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-xl text-[10px] sm:text-xs font-extrabold text-blue-800 bg-blue-50/90 hover:bg-blue-100 transition-all active:scale-95 shrink-0 border border-blue-200/90 shadow-2xs"
+            title={hasActiveSponsor ? 'स्पॉन्सर का डिजिटल ID कार्ड देखें' : 'डिजिटल ID कार्ड देखें / खोजें'}
           >
-            <QrCode className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-            <span className="font-bold">ID Card</span>
+            <QrCode className="w-3.5 h-3.5 text-blue-700 shrink-0" />
+            <span className="whitespace-nowrap">ID Card</span>
+            {hasActiveSponsor && !user && (
+              <span
+                className="w-1.5 h-1.5 rounded-full bg-emerald-500 ring-2 ring-white shrink-0"
+                aria-hidden="true"
+              />
+            )}
           </button>
 
           {/* 2. Control Login Panel Button */}

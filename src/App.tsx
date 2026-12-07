@@ -25,8 +25,13 @@ import {
   EyeOff,
   RefreshCw,
   XCircle,
+  MapPin,
+  Clock,
+  MessageSquare,
+  X,
 } from 'lucide-react';
 import { User, SystemSettings, IncompleteRegistrationRecord } from './types';
+import { PLATFORM_OFFICE_DETAILS } from './utils/idCardThemes';
 import { EmoLogo } from './components/EmoLogo';
 import { Header } from './components/Header';
 import { AnnouncementBar } from './components/AnnouncementBar';
@@ -174,6 +179,7 @@ export default function App() {
   const [registerModalOpen, setRegisterModalOpen] = useState<boolean>(false);
   const [loginModalOpen, setLoginModalOpen] = useState<boolean>(false);
   const [idCardModalOpen, setIdCardModalOpen] = useState<boolean>(false);
+  const [idCardModalMode, setIdCardModalMode] = useState<'owner' | 'sponsor'>('owner');
   const [adminPanelOpen, setAdminPanelOpen] = useState<boolean>(false);
   const [promoKitOpen, setPromoKitOpen] = useState<boolean>(false);
   const [guidelinesOpen, setGuidelinesOpen] = useState<boolean>(false);
@@ -216,6 +222,22 @@ export default function App() {
   // Pre-selected parameters
   const [preSelectedPlanId, setPreSelectedPlanId] = useState<string>('normal_10');
   const [preFilledSponsorId, setPreFilledSponsorId] = useState<string>('EMO10ADMIN01');
+  // Explicit referral sponsor ID ONLY when visitor arrived via ?ref=CODE link
+  const [arrivedSponsorId, setArrivedSponsorId] = useState<string | null>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const ref = params.get('ref')?.trim().toUpperCase();
+      if (ref) return ref;
+      return localStorage.getItem('emo_referred_sponsor_id') || null;
+    } catch {
+      return null;
+    }
+  });
+
+  const openIdCardModal = (mode: 'owner' | 'sponsor' = 'owner') => {
+    setIdCardModalMode(mode);
+    setIdCardModalOpen(true);
+  };
 
   const handleForceLoggedOut = (msg?: string) => {
     setCurrentUser(null);
@@ -324,12 +346,18 @@ export default function App() {
     };
     restore();
 
-    // Check for referral query param: ?ref=EMO10RK01 (auto-open ONLY for guests)
+    // Check for referral query param: ?ref=EMO10RK01 (persist for ID card auto-display + auto-open registration for guests)
     const params = new URLSearchParams(window.location.search);
     const refCode = params.get('ref');
     if (refCode) {
       const cleanRef = refCode.trim().toUpperCase();
       setPreFilledSponsorId(cleanRef);
+      setArrivedSponsorId(cleanRef);
+      try {
+        localStorage.setItem('emo_referred_sponsor_id', cleanRef);
+      } catch {
+        // ignore storage quota errors
+      }
       if (!savedMemberId) {
         setRegisterModalOpen(true);
       }
@@ -483,7 +511,7 @@ export default function App() {
     }
     setRegisterModalOpen(false);
     setLoginModalOpen(false);
-    setIdCardModalOpen(true);
+    openIdCardModal('owner');
   };
 
   // Handle logout: clean server & client session purge and view reset
@@ -563,12 +591,13 @@ export default function App() {
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
         onOpenAdmin={() => setAdminPanelOpen(true)}
-        onOpenIdCard={() => setIdCardModalOpen(true)}
+        onOpenIdCard={() => openIdCardModal(currentUser ? 'owner' : 'sponsor')}
         onOpenGuidelines={() => setGuidelinesOpen(true)}
         onOpenFaq={() => scrollToSection('faq')}
         onOpenLegalCompany={(tab) => openLegalModal(tab)}
         onLogout={handleLogout}
         settings={systemSettings}
+        hasActiveSponsor={Boolean(arrivedSponsorId)}
       />
 
       {/* 2. Slow Readable Marquee Announcement Bar */}
@@ -583,7 +612,7 @@ export default function App() {
               user={currentUser}
               onUpdateUser={(updated) => setCurrentUser(updated)}
               onLogout={handleLogout}
-              onOpenIdCard={() => setIdCardModalOpen(true)}
+              onOpenIdCard={() => openIdCardModal('owner')}
               onOpenPromotionKit={() => setPromoKitOpen(true)}
               onOpenSponsorJoin={() => {
                 setSponsorJoinPlanId('normal_10');
@@ -635,11 +664,11 @@ export default function App() {
                   </button>
 
                   <button
-                    onClick={() => setIdCardModalOpen(true)}
+                    onClick={() => openIdCardModal(currentUser ? 'owner' : 'sponsor')}
                     className="py-3 px-4 sm:px-5 bg-white/15 hover:bg-white/25 text-white font-black text-xs sm:text-sm rounded-xl border border-white/25 active:scale-95 transition-all flex items-center gap-2"
                   >
                     <QrCode className="w-4 h-4 text-amber-300" />
-                    <span>डिजिटल आईडी कार्ड देखें</span>
+                    <span>{arrivedSponsorId ? 'स्पॉन्सर ID कार्ड देखें' : 'डिजिटल आईडी कार्ड देखें'}</span>
                   </button>
 
                   <button
@@ -693,26 +722,36 @@ export default function App() {
           }}
         />
 
-        {/* 4. Digital ID Card Preview / Modal Section */}
+        {/* 4. Digital ID Card Preview / Lookup Section */}
         <section id="idcard-preview" className="py-6 sm:py-8 max-w-xl mx-auto">
           <div className="text-center mb-5 px-2">
-            <span className="bg-amber-100 text-amber-800 font-extrabold text-[11px] sm:text-xs px-3 py-1 rounded-full uppercase tracking-wider inline-flex items-center gap-1">
-              <QrCode className="w-3.5 h-3.5 text-amber-600" />
+            <span className="bg-amber-100 text-amber-900 font-extrabold text-[11px] sm:text-xs px-3 py-1 rounded-full uppercase tracking-wider inline-flex items-center gap-1 border border-amber-200">
+              <QrCode className="w-3.5 h-3.5 text-amber-700" />
               आधिकारिक डिजिटल पहचान पत्र
             </span>
-            <h2 className="text-xl sm:text-2xl font-black text-slate-900 mt-1">
-              3D डिजिटल आईडी कार्ड (Digital ID Card)
+            <h2 className="text-xl sm:text-2xl font-black text-slate-900 mt-2">
+              {currentUser
+                ? 'आपका प्लान-आधारित डिजिटल आईडी कार्ड'
+                : arrivedSponsorId
+                ? 'स्पॉन्सर का डिजिटल आईडी कार्ड'
+                : 'प्लान-आधारित 3D डिजिटल आईडी कार्ड'}
             </h2>
-            <p className="text-[11px] sm:text-xs text-slate-600 mt-1 font-medium">
-              25 प्रीमियम 3D लाइव फ्रेम — नियॉन, 24K गोल्ड व रेनबो इफ़ेक्ट के साथ अपना डिजिटल पहचान पत्र प्राप्त करें
+            <p className="text-xs text-slate-600 mt-1 font-medium leading-relaxed">
+              हर प्लान (₹10 से ₹1000) के लिए अलग प्रीमियम कार्ड डिज़ाइन — स्पॉन्सर ID से कार्ड देखें या खुद रजिस्टर कर तुरंत अपना कार्ड पाएं
             </p>
           </div>
 
           <DigitalIdCard
             user={currentUser}
+            referralSponsorId={arrivedSponsorId}
             isOwner={true}
-            onOpenRegister={() => {
-              if (!currentUser) setRegisterModalOpen(true);
+            helplineEmail={systemSettings.helplineEmail}
+            onOpenRegister={(planId, sponsorId) => {
+              if (!currentUser) {
+                if (planId) setPreSelectedPlanId(planId);
+                if (sponsorId) setPreFilledSponsorId(sponsorId);
+                setRegisterModalOpen(true);
+              }
             }}
             onOpenLogin={() => {
               if (!currentUser) setLoginModalOpen(true);
@@ -733,172 +772,280 @@ export default function App() {
         {/* 5. Common FAQs Section */}
         <FAQSection />
 
-        {/* 6. Footer Information & Support Desk */}
-        <footer className="mt-10 mb-6 bg-white rounded-3xl p-6 sm:p-8 border border-slate-200 shadow-md">
-          <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-6 pb-6 border-b border-slate-200">
-            <div className="flex items-center gap-3">
-              <EmoLogo variant="badge" size={48} />
-              <div>
-                <h3 className="text-lg font-black text-blue-700 flex items-center gap-1.5">
-                  <span className="rainbow-text">EmoneyO</span>
-                  <span className="text-slate-800">- EARN MONEY ONLINE</span>
+        {/* 6. Mobile-Clear Footer: Platform Name, Contact, Registered Address & Complaint Desk */}
+        <footer className="mt-10 mb-24 sm:mb-10 bg-white rounded-2xl sm:rounded-3xl p-4 sm:p-8 border border-slate-200 shadow-md text-left">
+          {/* Top Brand Identity Header (Clear stacking on narrow mobile viewports) */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-200">
+            <div className="flex items-start sm:items-center gap-3.5 min-w-0">
+              <EmoLogo variant="badge" size={50} className="shrink-0 mt-0.5 sm:mt-0" />
+              <div className="min-w-0">
+                <h3 className="text-xl sm:text-2xl font-black tracking-tight leading-tight flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <span className="rainbow-text">{PLATFORM_OFFICE_DETAILS.brandName}</span>
+                  <span className="text-slate-900 text-xs sm:text-sm font-extrabold uppercase tracking-wide">
+                    {PLATFORM_OFFICE_DETAILS.tagline}
+                  </span>
                 </h3>
-                <p className="text-xs text-slate-600 font-medium">
-                  Social Media Networking Platform • Powered by AI
+                <p className="text-xs sm:text-sm font-bold text-slate-800 mt-1">
+                  {PLATFORM_OFFICE_DETAILS.legalName}
+                </p>
+                <p className="text-xs text-slate-600 font-medium mt-0.5">
+                  Social Media Networking & Digital Income Platform
                 </p>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3 text-xs">
-              <a
-                href={`mailto:${systemSettings.helplineEmail}`}
-                className="flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 rounded-xl font-bold text-slate-800 transition-colors"
+            <button
+              type="button"
+              onClick={() => openLegalModal('contact')}
+              className="w-full sm:w-auto px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-black text-xs sm:text-sm rounded-xl shadow-sm active:scale-95 transition-all flex items-center justify-center gap-2 shrink-0"
+            >
+              <MessageSquare className="w-4 h-4 shrink-0" />
+              <span>शिकायत / संपर्क करें (Complaint)</span>
+            </button>
+          </div>
+
+          {/* Dedicated High-Contrast 3-Column Strip: Contact | Address | Complaint Desk */}
+          <div className="py-5 border-b border-slate-200 grid grid-cols-1 md:grid-cols-3 gap-3.5">
+            {/* 1. Platform Contact */}
+            <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 space-y-2.5">
+              <p className="text-xs font-black text-slate-900 uppercase tracking-wide flex items-center gap-1.5">
+                <Mail className="w-4 h-4 text-blue-600 shrink-0" />
+                <span>प्लेटफॉर्म संपर्क (Contact)</span>
+              </p>
+              <div className="space-y-2 text-xs sm:text-[13px]">
+                <a
+                  href={`mailto:${systemSettings.helplineEmail}`}
+                  className="block font-bold text-blue-700 hover:underline break-all leading-snug"
+                >
+                  ईमेल: {systemSettings.helplineEmail}
+                </a>
+                {systemSettings.telegramChannel && (
+                  <a
+                    href={systemSettings.telegramChannel}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 font-bold text-sky-700 hover:underline"
+                  >
+                    <Send className="w-3.5 h-3.5 shrink-0" />
+                    <span>टेलीग्राम: {PLATFORM_OFFICE_DETAILS.telegramHandle}</span>
+                  </a>
+                )}
+                {systemSettings.showWhatsApp && systemSettings.whatsAppNumber && (
+                  <a
+                    href={`https://wa.me/${systemSettings.whatsAppNumber.replace(/\D/g, '')}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="flex items-center gap-1.5 font-bold text-emerald-700 hover:underline"
+                  >
+                    <Phone className="w-3.5 h-3.5 shrink-0" />
+                    <span>WhatsApp: +91 {systemSettings.whatsAppNumber}</span>
+                  </a>
+                )}
+                <p className="flex items-center gap-1.5 text-slate-700 font-medium pt-0.5">
+                  <Clock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                  <span>{PLATFORM_OFFICE_DETAILS.supportHours}</span>
+                </p>
+              </div>
+            </div>
+
+            {/* 2. Registered Office Address */}
+            <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 space-y-2">
+              <p className="text-xs font-black text-slate-900 uppercase tracking-wide flex items-center gap-1.5">
+                <MapPin className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>कार्यालय पता (Office Address)</span>
+              </p>
+              <p className="text-xs sm:text-[13px] font-extrabold text-slate-900">
+                {PLATFORM_OFFICE_DETAILS.legalName}
+              </p>
+              <p className="text-xs sm:text-[13px] text-slate-800 font-medium leading-relaxed">
+                {PLATFORM_OFFICE_DETAILS.fullAddress}
+              </p>
+            </div>
+
+            {/* 3. Complaint & Grievance Desk */}
+            <div className="rounded-2xl bg-rose-50/70 border border-rose-200 p-4 flex flex-col justify-between gap-3">
+              <div className="space-y-1.5">
+                <p className="text-xs font-black text-rose-900 uppercase tracking-wide flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span>शिकायत डेस्क (Complaint / Support)</span>
+                </p>
+                <p className="text-xs sm:text-[13px] text-slate-800 font-medium leading-relaxed">
+                  पेमेंट, आईडी वेरिफिकेशन या अकाउंट से जुड़ी किसी भी शिकायत के लिए सीधा मैसेज भेजें — 24 घंटे के भीतर समाधान।
+                </p>
+                <p className="text-xs font-bold text-rose-800 break-all">
+                  शिकायत ईमेल: {systemSettings.helplineEmail}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => openLegalModal('contact')}
+                className="w-full py-2.5 px-3 bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-xs rounded-xl active:scale-95 transition-all text-center"
               >
-                <Mail className="w-4 h-4 text-blue-600" />
-                <span>{systemSettings.helplineEmail}</span>
-              </a>
-
-              {systemSettings.telegramChannel && (
-                <a
-                  href={systemSettings.telegramChannel}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="flex items-center gap-1.5 px-3 py-2 bg-sky-50 hover:bg-sky-100 rounded-xl font-bold text-sky-700 border border-sky-200 transition-colors"
-                >
-                  <Send className="w-4 h-4 text-sky-600" />
-                  <span>टेलीग्राम चैनल</span>
-                </a>
-              )}
-
-              {systemSettings.showWhatsApp && systemSettings.whatsAppNumber && (
-                <a
-                  href={`https://wa.me/${systemSettings.whatsAppNumber.replace(/\D/g, '')}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="flex items-center gap-1.5 px-3 py-2 bg-emerald-50 hover:bg-emerald-100 rounded-xl font-bold text-emerald-700 border border-emerald-200 transition-colors"
-                >
-                  <Phone className="w-4 h-4 text-emerald-600" />
-                  <span>WhatsApp हेल्प</span>
-                </a>
-              )}
+                ऑनलाइन शिकायत दर्ज करें →
+              </button>
             </div>
           </div>
 
-          {/* Quick Nav Grid for Adsense & Company compliance */}
-          <div className="py-5 border-b border-slate-200 grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs font-semibold text-slate-700">
+          {/* Quick Nav Grid (Clear readable contrast & comfortable mobile tap spacing) */}
+          <div className="py-5 border-b border-slate-200 grid grid-cols-2 sm:grid-cols-4 gap-x-4 gap-y-5 text-xs sm:text-[13px] font-semibold text-slate-800">
             <div>
-              <p className="text-[10px] font-black uppercase tracking-wider text-slate-400 mb-2">कंपनी व सेवाएं</p>
-              <ul className="space-y-1.5">
+              <p className="text-[11px] font-black uppercase tracking-wide text-slate-900 mb-2.5">
+                कंपनी व सेवाएं
+              </p>
+              <ul className="space-y-2">
                 <li>
-                  <button onClick={() => openLegalModal('about')} className="hover:text-blue-600 transition-colors">
-                    • हमारे बारे में (About Us)
+                  <button
+                    type="button"
+                    onClick={() => openLegalModal('about')}
+                    className="hover:text-blue-700 text-left leading-snug"
+                  >
+                    हमारे बारे में (About)
                   </button>
-                </li>
-                <li>
-                  <button onClick={() => openLegalModal('services')} className="hover:text-blue-600 transition-colors">
-                    • उत्पाद व सेवाएं (Services & Prices)
-                  </button>
-                </li>
-                <li>
-                  <button onClick={() => openLegalModal('contact')} className="hover:text-blue-600 transition-colors">
-                    • संपर्क पेज (Contact Us)
-                  </button>
-                </li>
-              </ul>
-            </div>
-
-            <div>
-              <p className="text-[10px] font-black uppercase tracking-wider text-slate-400 mb-2">सहायता व जानकारी</p>
-              <ul className="space-y-1.5">
-                <li>
-                  <button onClick={() => scrollToSection('faq')} className="hover:text-blue-600 transition-colors">
-                    • अक्सर पूछे जाने वाले सवाल (FAQ)
-                  </button>
-                </li>
-                <li>
-                  <button onClick={() => setGuidelinesOpen(true)} className="hover:text-blue-600 transition-colors">
-                    • उपयोगकर्ता गाइड (Guidelines)
-                  </button>
-                </li>
-                <li>
-                  <button onClick={() => setIdCardModalOpen(true)} className="hover:text-blue-600 transition-colors">
-                    • डिजिटल आईडी कार्ड खोजें
-                  </button>
-                </li>
-              </ul>
-            </div>
-
-            <div>
-              <p className="text-[10px] font-black uppercase tracking-wider text-slate-400 mb-2">कानूनी व गोपनीयता (Legal)</p>
-              <ul className="space-y-1.5">
-                <li>
-                  <button onClick={() => openLegalModal('privacy')} className="hover:text-emerald-700 transition-colors font-bold">
-                    • गोपनीयता नीति (Privacy Policy)
-                  </button>
-                </li>
-                <li>
-                  <button onClick={() => openLegalModal('terms')} className="hover:text-blue-600 transition-colors">
-                    • नियम और शर्तें (Terms of Service)
-                  </button>
-                </li>
-                <li>
-                  <button onClick={() => openLegalModal('disclaimer')} className="hover:text-rose-600 transition-colors">
-                    • अस्वीकरण (Disclaimer)
-                  </button>
-                </li>
-              </ul>
-            </div>
-
-            <div>
-              <p className="text-[10px] font-black uppercase tracking-wider text-slate-400 mb-2">सपोर्ट व चैनल</p>
-              <ul className="space-y-1.5 text-slate-600">
-                <li className="truncate">
-                  Telegram: <span className="font-bold text-sky-600">@NEWUSERHELPLINE</span>
-                </li>
-                <li className="truncate">
-                  Email: <span className="font-bold text-blue-600">{systemSettings.helplineEmail}</span>
                 </li>
                 <li>
                   <button
-                    onClick={() => setAdminPanelOpen(true)}
-                    className="mt-1 inline-flex items-center gap-1 text-[11px] font-black text-rose-600 hover:text-rose-700 bg-rose-50 px-2.5 py-1 rounded-lg border border-rose-200"
+                    type="button"
+                    onClick={() => openLegalModal('services')}
+                    className="hover:text-blue-700 text-left leading-snug"
                   >
-                    <span>एडमिन लॉगिन (Admin Panel)</span>
+                    प्लान व सेवाएं (Plans)
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => openLegalModal('contact')}
+                    className="hover:text-blue-700 text-left leading-snug"
+                  >
+                    संपर्क व शिकायत पेज
+                  </button>
+                </li>
+              </ul>
+            </div>
+
+            <div>
+              <p className="text-[11px] font-black uppercase tracking-wide text-slate-900 mb-2.5">
+                सहायता व कार्ड
+              </p>
+              <ul className="space-y-2">
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => scrollToSection('faq')}
+                    className="hover:text-blue-700 text-left leading-snug"
+                  >
+                    सामान्य सवाल (FAQ)
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => setGuidelinesOpen(true)}
+                    className="hover:text-blue-700 text-left leading-snug"
+                  >
+                    उपयोगकर्ता गाइड
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => openIdCardModal(currentUser ? 'owner' : 'sponsor')}
+                    className="hover:text-blue-700 font-bold text-blue-700 text-left leading-snug"
+                  >
+                    डिजिटल ID कार्ड देखें
+                  </button>
+                </li>
+              </ul>
+            </div>
+
+            <div>
+              <p className="text-[11px] font-black uppercase tracking-wide text-slate-900 mb-2.5">
+                कानूनी व नीतियां
+              </p>
+              <ul className="space-y-2">
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => openLegalModal('privacy')}
+                    className="hover:text-emerald-700 font-bold text-left leading-snug"
+                  >
+                    गोपनीयता नीति (Privacy)
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => openLegalModal('terms')}
+                    className="hover:text-blue-700 text-left leading-snug"
+                  >
+                    नियम व शर्तें (Terms)
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => openLegalModal('disclaimer')}
+                    className="hover:text-rose-700 text-left leading-snug"
+                  >
+                    अस्वीकरण (Disclaimer)
+                  </button>
+                </li>
+              </ul>
+            </div>
+
+            <div>
+              <p className="text-[11px] font-black uppercase tracking-wide text-slate-900 mb-2.5">
+                तुरंत एक्शन
+              </p>
+              <ul className="space-y-2.5">
+                {systemSettings.telegramChannel && (
+                  <li>
+                    <a
+                      href={systemSettings.telegramChannel}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 text-xs font-bold text-sky-800 bg-sky-50 hover:bg-sky-100 px-3 py-1.5 rounded-lg border border-sky-200"
+                    >
+                      <Send className="w-3.5 h-3.5 shrink-0" />
+                      <span>टेलीग्राम चैनल</span>
+                    </a>
+                  </li>
+                )}
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => setAdminPanelOpen(true)}
+                    className="inline-flex items-center gap-1 text-xs font-extrabold text-rose-700 hover:bg-rose-100 bg-rose-50 px-3 py-1.5 rounded-lg border border-rose-200"
+                  >
+                    <span>एडमिन पैनल लॉगिन</span>
                   </button>
                 </li>
               </ul>
             </div>
           </div>
 
-          <div className="pt-4 flex flex-col sm:flex-row items-center justify-between gap-3 text-[11px] text-slate-500 font-medium">
-            <p>© {new Date().getFullYear()} EmoneyO (EARN MONEY ONLINE) Platform. सर्वाधिकार सुरक्षित (All Rights Reserved).</p>
-            <div className="flex flex-wrap items-center gap-3">
-              <button
-                onClick={() => openLegalModal('privacy')}
-                className="hover:underline text-slate-700 font-semibold"
-              >
-                Privacy Policy
+          {/* Bottom Copyright Row (Safe right padding on mobile so floating Telegram icon never hides text) */}
+          <div className="pt-4 pr-12 sm:pr-0 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5 text-xs text-slate-700 font-medium">
+            <p className="leading-relaxed">
+              © {new Date().getFullYear()}{' '}
+              <strong className="text-slate-900">EmoneyO (EARN MONEY ONLINE)</strong> •{' '}
+              {PLATFORM_OFFICE_DETAILS.legalName}. सर्वाधिकार सुरक्षित।
+            </p>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-800 font-bold">
+              <button type="button" onClick={() => openLegalModal('privacy')} className="hover:underline">
+                Privacy
               </button>
-              <span>•</span>
-              <button
-                onClick={() => openLegalModal('terms')}
-                className="hover:underline text-slate-700 font-semibold"
-              >
-                Terms of Service
+              <span className="text-slate-400">•</span>
+              <button type="button" onClick={() => openLegalModal('terms')} className="hover:underline">
+                Terms
               </button>
-              <span>•</span>
-              <button
-                onClick={() => openLegalModal('disclaimer')}
-                className="hover:underline text-slate-700 font-semibold"
-              >
+              <span className="text-slate-400">•</span>
+              <button type="button" onClick={() => openLegalModal('disclaimer')} className="hover:underline">
                 Disclaimer
               </button>
-              <span>•</span>
-              <button
-                onClick={() => openLegalModal('contact')}
-                className="hover:underline text-slate-700 font-semibold"
-              >
-                Contact
+              <span className="text-slate-400">•</span>
+              <button type="button" onClick={() => openLegalModal('contact')} className="hover:underline text-rose-700">
+                Complaint
               </button>
             </div>
           </div>
@@ -910,7 +1057,7 @@ export default function App() {
         user={currentUser}
         onNavigateHome={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
         onNavigatePlans={() => scrollToSection('plans')}
-        onOpenIdCard={() => setIdCardModalOpen(true)}
+        onOpenIdCard={() => openIdCardModal(currentUser ? 'owner' : 'sponsor')}
         onOpenRegister={() => {
           if (!currentUser) {
             setPreSelectedPlanId('normal_10');
@@ -985,21 +1132,49 @@ export default function App() {
 
       {/* 3. Digital ID Card Popup Modal */}
       {idCardModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-xs animate-in fade-in overflow-y-auto">
-          <div className="bg-white rounded-3xl shadow-2xl max-w-lg w-full p-4 sm:p-6 relative my-auto border border-slate-200">
-            <button
-              onClick={() => setIdCardModalOpen(false)}
-              className="absolute top-4 right-4 p-1.5 rounded-full hover:bg-slate-100 text-slate-500 z-10"
-            >
-              ✕
-            </button>
-            <div className="pt-2">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-950/80 backdrop-blur-xs animate-in fade-in overflow-y-auto"
+          onClick={() => setIdCardModalOpen(false)}
+        >
+          <div
+            className="bg-white rounded-3xl shadow-2xl max-w-md w-full p-3.5 sm:p-5 relative my-auto border border-slate-200 max-h-[92vh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2 pb-2 mb-1">
+              <span className="text-[11px] font-black uppercase tracking-wider text-blue-700 flex items-center gap-1.5">
+                <QrCode className="w-3.5 h-3.5" />
+                <span>
+                  {currentUser
+                    ? 'EmoneyO डिजिटल ID कार्ड'
+                    : arrivedSponsorId
+                    ? 'स्पॉन्सर डिजिटल ID कार्ड'
+                    : 'डिजिटल ID कार्ड केंद्र'}
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setIdCardModalOpen(false)}
+                aria-label="बंद करें"
+                className="p-1.5 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div>
               <DigitalIdCard
                 user={currentUser}
+                referralSponsorId={arrivedSponsorId}
+                initialMode={idCardModalMode}
                 isOwner={true}
-                onOpenRegister={() => {
+                isModal={true}
+                helplineEmail={systemSettings.helplineEmail}
+                onOpenRegister={(planId, sponsorId) => {
                   setIdCardModalOpen(false);
-                  if (!currentUser) setRegisterModalOpen(true);
+                  if (!currentUser) {
+                    if (planId) setPreSelectedPlanId(planId);
+                    if (sponsorId) setPreFilledSponsorId(sponsorId);
+                    setRegisterModalOpen(true);
+                  }
                 }}
                 onOpenLogin={() => {
                   setIdCardModalOpen(false);
