@@ -846,8 +846,13 @@ export const isStaticHost =
     (window.location.hostname === 'localhost' && window.location.port !== '3000'));
 
 export function sanitizeBaseUrl(rawUrl: string): string {
-  const trimmed = String(rawUrl || '').trim().replace(/\/+$/, '');
+  let trimmed = String(rawUrl || '').trim().replace(/\/+$/, '');
   if (!trimmed) return '';
+  // Allow users to paste bare hostnames like "emoneyo-api.onrender.com" without "https://"
+  if (!/^https?:\/\//i.test(trimmed)) {
+    const isLocalHost = /^(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(trimmed);
+    trimmed = `${isLocalHost ? 'http' : 'https'}://${trimmed}`;
+  }
   try {
     const parsed = new URL(trimmed);
     const isHttps = parsed.protocol === 'https:';
@@ -2743,9 +2748,22 @@ export const api = {
 
   hasLocalAdminPasscode(): boolean {
     try {
-      return Boolean(localStorage.getItem(STORAGE_KEYS.LOCAL_ADMIN_HASH));
+      return Boolean(typeof localStorage !== 'undefined' && localStorage.getItem(STORAGE_KEYS.LOCAL_ADMIN_HASH));
     } catch {
       return false;
+    }
+  },
+
+  clearLocalAdminPasscode(): void {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem(STORAGE_KEYS.LOCAL_ADMIN_HASH);
+      }
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.removeItem(STORAGE_KEYS.ADMIN_TOKEN);
+      }
+    } catch {
+      // ignore storage errors
     }
   },
 

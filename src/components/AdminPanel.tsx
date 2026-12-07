@@ -7,6 +7,7 @@ import {
   Search,
   Filter,
   Eye,
+  EyeOff,
   CheckCircle2,
   XCircle,
   Clock,
@@ -106,6 +107,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [offlineServerUrlInput, setOfflineServerUrlInput] = useState<string>(() => getRemoteApiBaseUrl());
   const [offlinePasscodeInput, setOfflinePasscodeInput] = useState<string>('');
   const [offlineSetupNotice, setOfflineSetupNotice] = useState<string>('');
+  const [showAdminPwd, setShowAdminPwd] = useState<boolean>(false);
+  const [showOfflinePwd, setShowOfflinePwd] = useState<boolean>(false);
+  const [isCheckingServerUrl, setIsCheckingServerUrl] = useState<boolean>(false);
+  const [isSettingOfflinePasscode, setIsSettingOfflinePasscode] = useState<boolean>(false);
+  const [hasSavedOfflinePasscode, setHasSavedOfflinePasscode] = useState<boolean>(() => api.hasLocalAdminPasscode());
+  const [confirmResetOfflinePwd, setConfirmResetOfflinePwd] = useState<boolean>(false);
+  const [showServerSetupGuide, setShowServerSetupGuide] = useState<boolean>(false);
+  const [showServerUrlBox, setShowServerUrlBox] = useState<boolean>(false);
 
   // Users list & filters
   const [users, setUsers] = useState<User[]>([]);
@@ -1078,39 +1087,99 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  const handleSaveOfflineServerUrl = async () => {
+  // Check backend connectivity immediately when Admin Panel modal opens so GitHub Pages users see clear options
+  useEffect(() => {
+    if (!isOpen || isAuthenticated) return;
+    let active = true;
+    const savedLocal = api.hasLocalAdminPasscode();
+    setHasSavedOfflinePasscode(savedLocal);
+    setConfirmResetOfflinePwd(false);
+    setOfflineServerUrlInput(getRemoteApiBaseUrl());
+    api.checkServerConnection().then((status) => {
+      if (!active) return;
+      setBackendStatus({ checked: true, ...status });
+      if (!status.connected && !savedLocal) {
+        setNeedsOfflineSetup(true);
+      } else if (status.connected) {
+        setNeedsOfflineSetup(false);
+      }
+    }).catch(() => {
+      if (!active) return;
+      setBackendStatus((prev) => ({ ...prev, checked: true, connected: false }));
+      if (!savedLocal) setNeedsOfflineSetup(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, [isOpen, isAuthenticated]);
+
+  const handleSaveOfflineServerUrl = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     setOfflineSetupNotice('');
     setLoginError('');
     const saved = setRemoteApiBaseUrl(offlineServerUrlInput);
     setOfflineServerUrlInput(saved);
     setRemoteApiUrlInput(saved);
-    const status = await api.checkServerConnection();
-    if (status.connected) {
-      setNeedsOfflineSetup(false);
-      setOfflineSetupNotice('लाइव सर्वर जुड़ गया! अब ऊपर अपना एडमिन पासवर्ड दर्ज करके लॉगिन करें।');
-    } else {
-      setOfflineSetupNotice(
-        saved
-          ? 'URL सेव हुआ, लेकिन अभी सर्वर से जवाब नहीं मिला। कृपया Render URL जांचें या नीचे ऑफ़लाइन पासकोड सेट करें।'
-          : 'कृपया सही https:// बैकएंड सर्वर URL दर्ज करें।'
-      );
+    if (!saved) {
+      setLoginError('कृपया सही लाइव सर्वर URL दर्ज करें (जैसे: https://emoneyo-api.onrender.com)।');
+      return;
+    }
+    setIsCheckingServerUrl(true);
+    try {
+      const status = await api.checkServerConnection();
+      setBackendStatus({ checked: true, ...status });
+      if (status.connected) {
+        setNeedsOfflineSetup(false);
+        setShowServerUrlBox(false);
+        setOfflineSetupNotice('✅ लाइव बैकएंड सर्वर जुड़ गया! अब ऊपर अपना एडमिन पासवर्ड दर्ज करके लॉगिन करें।');
+      } else {
+        setOfflineSetupNotice(
+          'URL सेव हो गया है, लेकिन अभी सर्वर से जवाब नहीं मिला (यदि Render Free server सो रहा हो तो 30 सेकंड बाद फिर "सेव व जांचें" दबाएं)। तब तक नीचे ऑफ़लाइन पासकोड से तुरंत खोल सकते हैं।'
+        );
+      }
+    } finally {
+      setIsCheckingServerUrl(false);
     }
   };
 
-  const handleCreateOfflinePasscode = async () => {
+  const handleCreateOfflinePasscode = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     setOfflineSetupNotice('');
     setLoginError('');
-    const res = await api.setLocalAdminPasscode(offlinePasscodeInput);
-    if (!res.success) {
-      setLoginError(res.message || 'पासकोड कम से कम 6 अक्षरों का होना चाहिए।');
+    if (offlinePasscodeInput.trim().length < 6) {
+      setLoginError('ऑफ़लाइन पासकोड कम से कम 6 अक्षरों का होना चाहिए।');
       return;
     }
-    const loginRes = await api.adminLogin(offlinePasscodeInput);
-    if (loginRes.success) {
-      await completeAdminUnlock();
-    } else {
-      setLoginError(loginRes.message || 'ऑफ़लाइन पासकोड सेट करने में समस्या आई।');
+    setIsSettingOfflinePasscode(true);
+    try {
+      const res = await api.setLocalAdminPasscode(offlinePasscodeInput);
+      if (!res.success) {
+        setLoginError(res.message || 'पासकोड कम से कम 6 अक्षरों का होना चाहिए।');
+        return;
+      }
+      setHasSavedOfflinePasscode(true);
+      const loginRes = await api.adminLogin(offlinePasscodeInput);
+      if (loginRes.success) {
+        await completeAdminUnlock();
+      } else {
+        setLoginError(loginRes.message || 'ऑफ़लाइन पासकोड सेट करने में समस्या आई।');
+      }
+    } catch {
+      setLoginError('ब्राउज़र में पासकोड सेव करते समय समस्या आई। कृपया Private/Incognito मोड के बाहर प्रयास करें।');
+    } finally {
+      setIsSettingOfflinePasscode(false);
     }
+  };
+
+  const handleResetLocalOfflinePasscode = () => {
+    api.clearLocalAdminPasscode();
+    setHasSavedOfflinePasscode(false);
+    setNeedsOfflineSetup(true);
+    setConfirmResetOfflinePwd(false);
+    setAdminPasswordInput('');
+    setOfflinePasscodeInput('');
+    setLoginError('');
+    setOfflineSetupNotice('पुराना ऑफ़लाइन पासकोड हटा दिया गया है। अब नीचे अपना नया 6+ अक्षरों का पासकोड सेट करें।');
   };
 
   // Fetch Users (with auto local-cache & missing-snapshot non-destructive merge)
@@ -1398,109 +1467,246 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           </div>
         )}
 
-        {/* Not Logged In View - Masked Security Password Prompt */}
+        {/* Not Logged In View - Scrollable Mobile-Friendly Authentication & Static-Host Setup */}
         {!isAuthenticated ? (
-          <div className="p-6 sm:p-10 max-w-md mx-auto w-full my-auto text-center">
-            <div className="w-14 h-14 bg-blue-100 rounded-2xl flex items-center justify-center mx-auto mb-4 text-blue-700 shadow-inner">
-              <Lock className="w-7 h-7" />
-            </div>
-            <h3 className="text-xl font-black text-slate-900 flex items-center justify-center gap-1.5">
-              <span className="rainbow-text">EmoneyO</span>
-              <span>कंट्रोल पैनल प्रमाणीकरण</span>
-            </h3>
-            <p className="text-xs text-slate-600 mt-1 mb-5">
-              EmoneyO कंट्रोल पैनल में प्रवेश करने के लिए सुरक्षा पासवर्ड दर्ज करें।
-            </p>
+          <div className="flex-1 overflow-y-auto px-4 py-5 sm:p-8 flex flex-col">
+            <div className="max-w-md mx-auto w-full my-auto text-center">
+              <div className="w-12 h-12 sm:w-14 sm:h-14 bg-blue-100 rounded-2xl flex items-center justify-center mx-auto mb-3 text-blue-700 shadow-inner">
+                <Lock className="w-6 h-6 sm:w-7 sm:h-7" />
+              </div>
+              <h3 className="text-lg sm:text-xl font-black text-slate-900 flex items-center justify-center gap-1.5 flex-wrap">
+                <span className="rainbow-text">EmoneyO</span>
+                <span>कंट्रोल पैनल लॉगिन</span>
+              </h3>
 
-            <form onSubmit={handleAdminLogin} className="space-y-4 text-left">
-              {loginError && (
-                <div className="p-3 bg-rose-50 border border-rose-300 rounded-2xl flex items-center gap-2 text-rose-700 text-xs font-bold">
-                  <AlertCircle className="w-4 h-4 shrink-0" />
-                  <span>{loginError}</span>
+              {/* Clear Connection Status Banner */}
+              {backendStatus.checked && (
+                <div
+                  className={`mt-2.5 mb-4 px-3 py-2 rounded-xl border text-[11px] font-bold flex items-center justify-center gap-1.5 ${
+                    backendStatus.connected
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-amber-50 border-amber-200 text-amber-900'
+                  }`}
+                >
+                  {backendStatus.connected ? (
+                    <>
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      <span className="truncate">
+                        लाइव सर्वर कनेक्टेड {backendStatus.apiBase ? `(${backendStatus.apiBase.replace(/^https?:\/\//, '')})` : ''}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <WifiOff className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      <span>
+                        GitHub Static मोड (लाइव बैकएंड URL अभी जुड़ा नहीं है)
+                      </span>
+                    </>
+                  )}
                 </div>
               )}
 
-              <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">
-                  एडमिन सुरक्षा पासवर्ड (Secure)
-                </label>
-                <input
-                  type="password"
-                  required
-                  autoFocus
-                  placeholder="••••••••"
-                  value={adminPasswordInput}
-                  onChange={(e) => setAdminPasswordInput(e.target.value)}
-                  className="w-full px-4 py-3 rounded-xl border border-slate-300 text-sm font-semibold tracking-widest focus:ring-2 focus:ring-blue-600 focus:outline-hidden"
-                />
-              </div>
+              {loginError && (
+                <div className="mb-4 p-3 bg-rose-50 border border-rose-300 rounded-2xl flex items-start gap-2 text-rose-700 text-xs font-bold text-left">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span className="safe-wrap">{loginError}</span>
+                </div>
+              )}
 
-              <button
-                type="submit"
-                disabled={isVerifyingPassword}
-                className="w-full py-3.5 px-4 bg-blue-600 hover:bg-blue-700 text-white font-black text-xs sm:text-sm rounded-xl shadow-lg shadow-blue-500/25 active:scale-95 transition-all disabled:opacity-50"
-              >
-                {isVerifyingPassword ? 'जांच की जा रही है...' : 'एडमिन लॉगिन करें'}
-              </button>
-            </form>
+              {offlineSetupNotice && (
+                <div className="mb-4 p-3 bg-blue-50 border border-blue-200 rounded-xl text-blue-800 text-xs font-semibold text-left safe-wrap">
+                  {offlineSetupNotice}
+                </div>
+              )}
 
-            {offlineSetupNotice && (
-              <div className="mt-4 p-3 bg-blue-50 border border-blue-200 rounded-xl text-blue-800 text-xs font-semibold text-left">
-                {offlineSetupNotice}
-              </div>
-            )}
+              {/* Primary Password Form (shown when live server is connected OR offline passcode already exists) */}
+              {(backendStatus.connected || hasSavedOfflinePasscode || !backendStatus.checked) && (
+                <form onSubmit={handleAdminLogin} className="space-y-3.5 text-left">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">
+                      {backendStatus.connected
+                        ? 'एडमिन सुरक्षा पासवर्ड (Live Server)'
+                        : 'इस डिवाइस का ऑफ़लाइन पासकोड'}
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showAdminPwd ? 'text' : 'password'}
+                        required
+                        autoComplete="current-password"
+                        placeholder="••••••••"
+                        value={adminPasswordInput}
+                        onChange={(e) => setAdminPasswordInput(e.target.value)}
+                        className="w-full px-4 py-3 pr-11 rounded-xl border border-slate-300 text-sm font-semibold tracking-wider focus:ring-2 focus:ring-blue-600 focus:outline-hidden"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowAdminPwd((v) => !v)}
+                        aria-label={showAdminPwd ? 'पासवर्ड छुपाएं' : 'पासवर्ड दिखाएं'}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-500 hover:text-slate-800 rounded-lg"
+                      >
+                        {showAdminPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
 
-            {needsOfflineSetup && (
-              <div className="mt-5 pt-5 border-t border-slate-200 space-y-4 text-left">
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wide mb-1">
-                    विकल्प 1: लाइव बैकएंड सर्वर URL जोड़ें (Render)
-                  </label>
-                  <div className="flex gap-2">
-                    <input
-                      type="url"
-                      placeholder="https://your-api.onrender.com"
-                      value={offlineServerUrlInput}
-                      onChange={(e) => setOfflineServerUrlInput(e.target.value)}
-                      className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-slate-300 text-xs font-mono focus:ring-2 focus:ring-blue-600 focus:outline-hidden"
-                    />
+                  <button
+                    type="submit"
+                    disabled={isVerifyingPassword}
+                    className="w-full py-3.5 px-4 bg-blue-600 hover:bg-blue-700 text-white font-black text-xs sm:text-sm rounded-xl shadow-lg shadow-blue-500/25 active:scale-95 transition-all disabled:opacity-50"
+                  >
+                    {isVerifyingPassword ? 'जांच की जा रही है...' : 'एडमिन लॉगिन करें'}
+                  </button>
+
+                  {!backendStatus.connected && backendStatus.checked && hasSavedOfflinePasscode && (
+                    <div className="flex items-center justify-between gap-2 pt-1 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => setShowServerUrlBox((v) => !v)}
+                        className="font-bold text-blue-700 hover:underline flex items-center gap-1"
+                      >
+                        <Server className="w-3.5 h-3.5" />
+                        <span>{showServerUrlBox ? 'सर्वर URL छुपाएं' : 'लाइव सर्वर URL जोड़ें'}</span>
+                      </button>
+                      {!confirmResetOfflinePwd ? (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmResetOfflinePwd(true)}
+                          className="font-semibold text-slate-500 hover:text-rose-600"
+                        >
+                          पासकोड भूल गए?
+                        </button>
+                      ) : (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={handleResetLocalOfflinePasscode}
+                            className="font-black text-rose-600 hover:underline"
+                          >
+                            रीसेट कन्फर्म करें
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmResetOfflinePwd(false)}
+                            className="text-slate-400 hover:text-slate-600"
+                          >
+                            रद्द
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </form>
+              )}
+
+              {/* First-Time Static Host Setup (Instant Offline Unlock + Live Multi-Device Server Link) */}
+              {(!backendStatus.connected && (needsOfflineSetup || (!hasSavedOfflinePasscode && backendStatus.checked) || showServerUrlBox)) && (
+                <div className={`${backendStatus.connected || hasSavedOfflinePasscode ? 'mt-5 pt-4 border-t border-slate-200' : ''} space-y-4 text-left`}>
+                  {/* Quick Option A: Instant Offline Passcode Setup when none exists yet */}
+                  {!hasSavedOfflinePasscode && (
+                    <form
+                      onSubmit={handleCreateOfflinePasscode}
+                      className="p-3.5 rounded-2xl bg-emerald-50/80 border border-emerald-200 space-y-2.5"
+                    >
+                      <div className="flex items-center gap-2">
+                        <Key className="w-4 h-4 text-emerald-700 shrink-0" />
+                        <span className="text-xs font-black text-emerald-950">
+                          तुरंत खोलें: अपना एडमिन पासकोड सेट करें
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-emerald-900/90 leading-relaxed">
+                        GitHub Pages पर पैनल तुरंत खोलने के लिए कम से कम <strong>6 अक्षरों</strong> का पासकोड बनाएं (इसी ब्राउज़र में SHA-256 से सुरक्षित रहेगा)।
+                      </p>
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <div className="relative flex-1 min-w-0">
+                          <input
+                            type={showOfflinePwd ? 'text' : 'password'}
+                            minLength={6}
+                            required
+                            autoComplete="new-password"
+                            placeholder="नया पासकोड (6+ अक्षर)"
+                            value={offlinePasscodeInput}
+                            onChange={(e) => setOfflinePasscodeInput(e.target.value)}
+                            className="w-full px-3 py-2.5 pr-9 rounded-xl border border-emerald-300 bg-white text-xs font-semibold tracking-wider focus:ring-2 focus:ring-emerald-600 focus:outline-hidden"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowOfflinePwd((v) => !v)}
+                            aria-label={showOfflinePwd ? 'छुपाएं' : 'दिखाएं'}
+                            className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-500 hover:text-slate-800"
+                          >
+                            {showOfflinePwd ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                          </button>
+                        </div>
+                        <button
+                          type="submit"
+                          disabled={isSettingOfflinePasscode}
+                          className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black rounded-xl whitespace-nowrap shrink-0 shadow-sm active:scale-95 transition-all disabled:opacity-50"
+                        >
+                          {isSettingOfflinePasscode ? 'खुल रहा है...' : 'सेट करें व खोलें'}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  {/* Option B: Live Multi-Device Backend Server URL */}
+                  <form
+                    onSubmit={handleSaveOfflineServerUrl}
+                    className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-black text-slate-900 flex items-center gap-1.5">
+                        <Globe className="w-4 h-4 text-blue-600 shrink-0" />
+                        <span>सभी डिवाइस का लाइव सिंक (Backend URL)</span>
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 leading-relaxed">
+                      GitHub Pages केवल फ़्रंटएंड चलाता है। सभी यूज़र के फ़ोन से रियल-टाइम डेटा पाने के लिए अपना लाइव Render/Cloud Run URL जोड़ें।
+                    </p>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        type="text"
+                        inputMode="url"
+                        placeholder="https://emoneyo-api.onrender.com"
+                        value={offlineServerUrlInput}
+                        onChange={(e) => setOfflineServerUrlInput(e.target.value)}
+                        className="flex-1 min-w-0 px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-xs font-mono focus:ring-2 focus:ring-blue-600 focus:outline-hidden"
+                      />
+                      <button
+                        type="submit"
+                        disabled={isCheckingServerUrl}
+                        className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-black rounded-xl whitespace-nowrap shrink-0 flex items-center justify-center gap-1.5 disabled:opacity-50"
+                      >
+                        {isCheckingServerUrl && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
+                        <span>{isCheckingServerUrl ? 'जांच रहा है...' : 'सेव व जांचें'}</span>
+                      </button>
+                    </div>
+
                     <button
                       type="button"
-                      onClick={handleSaveOfflineServerUrl}
-                      className="px-3 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-lg whitespace-nowrap shrink-0"
+                      onClick={() => setShowServerSetupGuide((v) => !v)}
+                      className="w-full flex items-center justify-between text-[11px] font-bold text-blue-700 pt-1 hover:text-blue-900"
                     >
-                      सेव व जांचें
+                      <span>लाइव Render सर्वर कैसे जोड़ें? (3 आसान स्टेप)</span>
+                      {showServerSetupGuide ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
                     </button>
-                  </div>
-                </div>
 
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wide mb-1">
-                    विकल्प 2: इस डिवाइस के लिए नया ऑफ़लाइन पासकोड (6+ अक्षर)
-                  </label>
-                  <div className="flex gap-2">
-                    <input
-                      type="password"
-                      minLength={6}
-                      placeholder="कम से कम 6 अक्षर"
-                      value={offlinePasscodeInput}
-                      onChange={(e) => setOfflinePasscodeInput(e.target.value)}
-                      className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-slate-300 text-xs font-semibold tracking-wider focus:ring-2 focus:ring-blue-600 focus:outline-hidden"
-                    />
-                    <button
-                      type="button"
-                      onClick={handleCreateOfflinePasscode}
-                      className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg whitespace-nowrap shrink-0"
-                    >
-                      सेट करें व खोलें
-                    </button>
-                  </div>
-                  <p className="text-[11px] text-slate-500 mt-1">
-                    केवल इसी ब्राउज़र में SHA-256 हैश के रूप में सुरक्षित रहता है।
-                  </p>
+                    {showServerSetupGuide && (
+                      <ol className="text-[11px] text-slate-700 bg-white border border-slate-200 rounded-xl p-3 space-y-1.5 list-decimal list-inside leading-relaxed">
+                        <li>
+                          <strong>render.com</strong> पर GitHub से लॉगिन करें → <strong>New + → Blueprint</strong> चुनें और अपना repo सेलेक्ट करें (<code className="text-[10px] bg-slate-100 px-1 rounded">render.yaml</code> तैयार है)।
+                        </li>
+                        <li>
+                          Environment Variable में अपना मजबूत <code className="text-[10px] bg-slate-100 px-1 rounded">ADMIN_PASSWORD</code> डालकर <strong>Deploy</strong> करें।
+                        </li>
+                        <li>
+                          मिला हुआ <code className="text-[10px] bg-slate-100 px-1 rounded">https://...onrender.com</code> लिंक यहाँ पेस्ट करें — और हमेशा के लिए auto-connect करने हेतु GitHub के <code className="text-[10px] bg-slate-100 px-1 rounded">public/api-config.json</code> (या repo variable <code className="text-[10px] bg-slate-100 px-1 rounded">VITE_API_BASE_URL</code>) में सेव कर दें।
+                        </li>
+                      </ol>
+                    )}
+                  </form>
                 </div>
-              </div>
-            )}
+              )}
+            </div>
           </div>
         ) : (
           /* Authenticated Admin Dashboard */
