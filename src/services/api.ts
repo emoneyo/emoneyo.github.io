@@ -1030,6 +1030,9 @@ async function sha256Hex(input: string): Promise<string> {
 // Safe fetch: routes through configured central backend URL if set, auto-attaches admin Bearer token,
 // adds clean abort timeout, and performs 1 safe retry on transient 502/503/504 errors for idempotent GET requests.
 async function safeFetch(url: string, options?: RequestInit): Promise<any> {
+  if (url.startsWith('/api/') && isStaticHost && !getRemoteApiBaseUrl()) {
+    throw new Error('Static host without remote API URL');
+  }
   const method = String(options?.method || 'GET').toUpperCase();
   const maxAttempts = method === 'GET' ? 2 : 1;
   const headers = new Headers(options?.headers || undefined);
@@ -1074,12 +1077,15 @@ async function safeFetch(url: string, options?: RequestInit): Promise<any> {
         return await res.json();
       }
       if (!res.ok || contentType.includes('text/html')) {
-        throw new Error(`Endpoint unavailable (${res.status})`);
+        const nonRetryable = new Error(`Endpoint unavailable (${res.status})`);
+        (nonRetryable as any).__noRetry = res.status >= 400 && res.status < 500;
+        throw nonRetryable;
       }
       return await res.json();
-    } catch (err) {
+    } catch (err: any) {
       if (timer) clearTimeout(timer);
       lastError = err;
+      if (err?.__noRetry) break;
       if (attempt < maxAttempts) {
         await new Promise((r) => setTimeout(r, 800));
         continue;

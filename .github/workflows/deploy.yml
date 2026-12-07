@@ -49,7 +49,12 @@ jobs:
           test -f dist/index.html
           test -f dist/404.html
           test -f dist/.nojekyll
+          test -f dist/api-config.json
+          test -f dist/assets/app.js
+          test -f dist/assets/app.css
           test ! -d dist/assets/aistudio
+          grep -q 'assets/app.js' dist/index.html
+          grep -q 'assets/app.css' dist/index.html
           echo "GitHub Pages artifact verified cleanly."
 
       - name: Setup Pages
