@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import express, { Request, Response } from 'express';
 import fs from 'fs';
 import http from 'http';
@@ -28,6 +29,44 @@ function resolveDataRoot(): string {
 const DATA_ROOT = resolveDataRoot();
 const DATA_FILE = path.resolve(DATA_ROOT, 'server-data.json');
 const VAULTS_ROOT = path.resolve(DATA_ROOT, 'server-vaults');
+
+function isHashedPassword(val: unknown): val is string {
+  return typeof val === 'string' && val.startsWith('scrypt$') && val.split('$').length === 3;
+}
+
+function hashPassword(plain: string): string {
+  const clean = String(plain || '').trim();
+  if (!clean) return '';
+  if (isHashedPassword(clean)) return clean;
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(clean, salt, 64).toString('hex');
+  return `scrypt$${salt}$${derived}`;
+}
+
+function safeStringEqual(a: string, b: string): boolean {
+  const hashA = crypto.createHash('sha256').update(String(a)).digest();
+  const hashB = crypto.createHash('sha256').update(String(b)).digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+function verifyPassword(plain: string, stored: string): boolean {
+  const cleanPlain = String(plain || '').trim();
+  const cleanStored = String(stored || '').trim();
+  if (!cleanPlain || !cleanStored) return false;
+  if (isHashedPassword(cleanStored)) {
+    const [, salt, storedHex] = cleanStored.split('$');
+    if (!salt || !storedHex) return false;
+    try {
+      const derived = crypto.scryptSync(cleanPlain, salt, 64);
+      const expected = Buffer.from(storedHex, 'hex');
+      if (derived.length !== expected.length) return false;
+      return crypto.timingSafeEqual(derived, expected);
+    } catch {
+      return false;
+    }
+  }
+  return safeStringEqual(cleanPlain, cleanStored);
+}
 
 function normalizePhone(raw: string): string {
   const digits = String(raw || '').replace(/\D/g, '');
@@ -229,6 +268,7 @@ interface ProfileViewRecord {
 
 interface UserRecord {
   memberId: string;
+  responseId?: string;
   username?: string;
   name: string;
   email: string;
@@ -428,8 +468,38 @@ export interface AuditLogEntry {
   source?: 'server' | 'local_fallback' | 'cloud';
 }
 
+export interface FormResponseRecord {
+  responseId: string;
+  memberId: string;
+  submissionType: 'registration' | 'sponsor_join' | 'payment_utr' | 'cloud_sync';
+  submittedAt: string;
+  name: string;
+  username?: string;
+  email: string;
+  phone: string;
+  sponsorId: string;
+  sponsorName: string;
+  planId: string;
+  planName: string;
+  planAmount: number;
+  paymentAddress: string;
+  accountHolderType?: 'self' | 'parent';
+  utrNumber?: string;
+  hasScreenshot: boolean;
+  paymentScreenshot?: string;
+  verificationStatus: 'pending' | 'approved' | 'rejected';
+  rejectionReason?: string;
+  deviceSummary?: string;
+  sourceHost?: string;
+  seenByAdmin: boolean;
+  seenAt?: string;
+  alertSentTelegram?: boolean;
+  alertSentWebhook?: boolean;
+}
+
 interface DatabaseSchema {
   users: UserRecord[];
+  formResponses: FormResponseRecord[];
   messages: ChatMessage[];
   directMessages: DirectMessage[];
   groups: SocialGroup[];
@@ -591,11 +661,268 @@ function generateUsernameFromUser(users: UserRecord[], name: string, memberId: s
   return candidate;
 }
 
+function writeResponsesVault(responses: FormResponseRecord[]): void {
+  try {
+    const respDir = path.resolve(VAULTS_ROOT, '_responses');
+    if (!fs.existsSync(respDir)) {
+      fs.mkdirSync(respDir, { recursive: true });
+    }
+    const vaultFile = path.resolve(respDir, 'responses.json');
+    const tmpFile = `${vaultFile}.tmp`;
+    // Store lightweight metadata + screenshot flag plus full copy without blocking crashes
+    fs.writeFileSync(tmpFile, JSON.stringify(responses, null, 2), 'utf-8');
+    fs.renameSync(tmpFile, vaultFile);
+  } catch (err) {
+    console.error('Error writing form responses vault:', err);
+  }
+}
+
+function generateResponseId(responses: FormResponseRecord[], dateIso?: string): string {
+  const d = dateIso ? new Date(dateIso) : new Date();
+  const safeD = Number.isNaN(d.getTime()) ? new Date() : d;
+  const stamp = `${safeD.getUTCFullYear()}${String(safeD.getUTCMonth() + 1).padStart(2, '0')}${String(safeD.getUTCDate()).padStart(2, '0')}`;
+  const prefix = `RES-${stamp}-`;
+  let seq = responses.length + 1;
+  let candidate = `${prefix}${String(seq).padStart(4, '0')}`;
+  while (responses.some((r) => r.responseId === candidate)) {
+    seq++;
+    candidate = `${prefix}${String(seq).padStart(4, '0')}`;
+  }
+  return candidate;
+}
+
+function backfillMissingResponses(db: DatabaseSchema): boolean {
+  let changed = false;
+  if (!Array.isArray(db.formResponses)) {
+    db.formResponses = [];
+    changed = true;
+  }
+  // Recover from dedicated _responses vault file if server-data.json missed any
+  try {
+    const vaultFile = path.resolve(VAULTS_ROOT, '_responses', 'responses.json');
+    if (fs.existsSync(vaultFile)) {
+      const vaultList = JSON.parse(fs.readFileSync(vaultFile, 'utf-8'));
+      if (Array.isArray(vaultList)) {
+        const knownIds = new Set(db.formResponses.map((r) => r.responseId));
+        for (const item of vaultList) {
+          if (item && item.responseId && !knownIds.has(item.responseId)) {
+            db.formResponses.push(item);
+            knownIds.add(item.responseId);
+            changed = true;
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore malformed vault file
+  }
+
+  const coveredMembers = new Set(
+    db.formResponses
+      .filter((r) => r.submissionType === 'registration' || r.submissionType === 'sponsor_join' || r.submissionType === 'cloud_sync')
+      .map((r) => String(r.memberId || '').toUpperCase())
+  );
+
+  for (const u of db.users) {
+    const upperId = u.memberId.toUpperCase();
+    if (!coveredMembers.has(upperId)) {
+      const respId = u.responseId || generateResponseId(db.formResponses, u.registrationDate);
+      u.responseId = respId;
+      const dev = u.activeDevices?.[0];
+      db.formResponses.push({
+        responseId: respId,
+        memberId: u.memberId,
+        submissionType: u.registeredBySponsor ? 'sponsor_join' : 'registration',
+        submittedAt: u.registrationDate || new Date().toISOString(),
+        name: u.name,
+        username: u.username,
+        email: u.email,
+        phone: u.phone,
+        sponsorId: u.sponsorId,
+        sponsorName: u.sponsorName,
+        planId: u.planId,
+        planName: u.planName,
+        planAmount: u.planAmount,
+        paymentAddress: u.paymentAddress,
+        accountHolderType: u.accountHolderType || 'self',
+        utrNumber: u.utrNumber,
+        hasScreenshot: Boolean(u.paymentScreenshot),
+        paymentScreenshot: u.paymentScreenshot || undefined,
+        verificationStatus: u.verificationStatus,
+        rejectionReason: u.rejectionReason,
+        deviceSummary: dev ? `${dev.deviceName || dev.os || 'Device'} · ${dev.browser || 'Web'}` : 'Web Browser',
+        seenByAdmin: upperId === 'EMO10ADMIN01' || u.verificationStatus !== 'pending',
+        seenAt: u.verificationStatus !== 'pending' ? u.statusUpdatedAt || u.registrationDate : undefined,
+      });
+      coveredMembers.add(upperId);
+      changed = true;
+    } else if (!u.responseId) {
+      const match = db.formResponses.find((r) => r.memberId.toUpperCase() === upperId);
+      if (match) {
+        u.responseId = match.responseId;
+        changed = true;
+      }
+    }
+  }
+
+  if (changed) {
+    db.formResponses.sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());
+  }
+  return changed;
+}
+
+function createFormResponse(
+  db: DatabaseSchema,
+  user: UserRecord,
+  options: {
+    submissionType: FormResponseRecord['submissionType'];
+    deviceInfo?: Partial<DeviceSession>;
+    sourceHost?: string;
+    submittedAt?: string;
+    seenByAdmin?: boolean;
+  }
+): FormResponseRecord {
+  if (!Array.isArray(db.formResponses)) db.formResponses = [];
+  const submittedAt = options.submittedAt || new Date().toISOString();
+  const responseId = generateResponseId(db.formResponses, submittedAt);
+  const dev = options.deviceInfo || user.activeDevices?.[0];
+  const deviceSummary = dev
+    ? `${dev.deviceName || dev.os || 'Device'} · ${dev.browser || 'Web'}`
+    : 'Web Browser';
+
+  const record: FormResponseRecord = {
+    responseId,
+    memberId: user.memberId,
+    submissionType: options.submissionType,
+    submittedAt,
+    name: user.name,
+    username: user.username,
+    email: user.email,
+    phone: user.phone,
+    sponsorId: user.sponsorId,
+    sponsorName: user.sponsorName,
+    planId: user.planId,
+    planName: user.planName,
+    planAmount: user.planAmount,
+    paymentAddress: user.paymentAddress,
+    accountHolderType: user.accountHolderType || 'self',
+    utrNumber: user.utrNumber,
+    hasScreenshot: Boolean(user.paymentScreenshot),
+    paymentScreenshot: user.paymentScreenshot || undefined,
+    verificationStatus: user.verificationStatus,
+    rejectionReason: user.rejectionReason,
+    deviceSummary,
+    sourceHost: options.sourceHost || '',
+    seenByAdmin: Boolean(options.seenByAdmin),
+  };
+
+  if (options.submissionType === 'registration' || options.submissionType === 'sponsor_join' || !user.responseId) {
+    user.responseId = responseId;
+  }
+  db.formResponses.unshift(record);
+  return record;
+}
+
+function getAlertChannelConfig() {
+  const telegramToken = String(process.env.TELEGRAM_BOT_TOKEN || '').trim();
+  const telegramChatId = String(process.env.TELEGRAM_ADMIN_CHAT_ID || '').trim();
+  const webhookUrl = String(process.env.ADMIN_ALERT_WEBHOOK_URL || '').trim();
+  const isSafeWebhook =
+    webhookUrl.startsWith('https://') ||
+    webhookUrl.startsWith('http://localhost:') ||
+    webhookUrl.startsWith('http://127.0.0.1:');
+  return {
+    telegramConfigured: Boolean(telegramToken && telegramChatId),
+    webhookConfigured: Boolean(webhookUrl && isSafeWebhook),
+    telegramToken,
+    telegramChatId,
+    webhookUrl: isSafeWebhook ? webhookUrl : '',
+  };
+}
+
+async function dispatchExternalAdminAlert(record: FormResponseRecord): Promise<{
+  telegramSent: boolean;
+  webhookSent: boolean;
+}> {
+  const cfg = getAlertChannelConfig();
+  let telegramSent = false;
+  let webhookSent = false;
+
+  const typeLabel =
+    record.submissionType === 'payment_utr'
+      ? 'Payment UTR / Proof Updated'
+      : record.submissionType === 'sponsor_join'
+      ? 'Sponsor Added New Member'
+      : record.submissionType === 'cloud_sync'
+      ? 'Synced Form Response'
+      : 'New Registration Form Response';
+
+  const summaryText = [
+    `🔔 EmoneyO — ${typeLabel}`,
+    `Response ID: ${record.responseId}`,
+    `Member ID: ${record.memberId}`,
+    `Name: ${record.name}`,
+    `Phone: ${record.phone}`,
+    `Email: ${record.email}`,
+    `Plan: ${record.planName} (₹${record.planAmount})`,
+    `Sponsor: ${record.sponsorId} (${record.sponsorName})`,
+    `Payment UPI: ${record.paymentAddress}`,
+    record.utrNumber ? `UTR: ${record.utrNumber}` : null,
+    `Screenshot: ${record.hasScreenshot ? 'Attached ✅' : 'Missing ❌'}`,
+    `Device: ${record.deviceSummary || 'Web'}`,
+    `Time: ${new Date(record.submittedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  if (cfg.telegramConfigured) {
+    try {
+      const resp = await fetch(`https://api.telegram.org/bot${cfg.telegramToken}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: cfg.telegramChatId,
+          text: summaryText,
+        }),
+        signal: AbortSignal.timeout(8000),
+      });
+      telegramSent = resp.ok;
+    } catch {
+      telegramSent = false;
+    }
+  }
+
+  if (cfg.webhookConfigured) {
+    try {
+      const resp = await fetch(cfg.webhookUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          event: 'emoneyo_form_response',
+          text: summaryText,
+          content: summaryText,
+          response: {
+            ...record,
+            paymentScreenshot: undefined, // keep webhook payloads fast & compact
+          },
+        }),
+        signal: AbortSignal.timeout(8000),
+      });
+      webhookSent = resp.ok;
+    } catch {
+      webhookSent = false;
+    }
+  }
+
+  return { telegramSent, webhookSent };
+}
+
 function readDb(): DatabaseSchema {
   try {
     if (!fs.existsSync(DATA_FILE)) {
       const initData: DatabaseSchema = {
         users: [defaultAdminUser],
+        formResponses: [],
         messages: [],
         directMessages: [],
         groups: [],
@@ -605,7 +932,9 @@ function readDb(): DatabaseSchema {
         auditLogs: [],
         settings: defaultSettings,
       };
+      backfillMissingResponses(initData);
       fs.writeFileSync(DATA_FILE, JSON.stringify(initData, null, 2), 'utf-8');
+      writeResponsesVault(initData.formResponses);
       return initData;
     }
     const raw = fs.readFileSync(DATA_FILE, 'utf-8');
@@ -621,6 +950,7 @@ function readDb(): DatabaseSchema {
       }
     }
     if (!Array.isArray(parsed.users)) parsed.users = [defaultAdminUser];
+    if (!Array.isArray(parsed.formResponses)) parsed.formResponses = [];
     if (!Array.isArray(parsed.messages)) parsed.messages = [];
     if (!Array.isArray(parsed.directMessages)) parsed.directMessages = [];
     if (!Array.isArray(parsed.groups)) parsed.groups = [];
@@ -641,18 +971,32 @@ function readDb(): DatabaseSchema {
       if (!Array.isArray(u.friendRequestsReceived)) u.friendRequestsReceived = [];
       if (typeof u.profileViewsCount !== 'number') u.profileViewsCount = 0;
       if (!Array.isArray(u.profileViewers)) u.profileViewers = [];
+      if (u.password && !isHashedPassword(u.password)) {
+        u.password = hashPassword(u.password);
+        writeSeparatedMemberVaults(u);
+        mutated = true;
+      }
     });
+    if (parsed.settings?.adminPassword && !isHashedPassword(parsed.settings.adminPassword)) {
+      parsed.settings.adminPassword = hashPassword(parsed.settings.adminPassword);
+      mutated = true;
+    }
     if (rehydrateMissingUsersFromVaults(parsed.users)) {
+      mutated = true;
+    }
+    if (backfillMissingResponses(parsed)) {
       mutated = true;
     }
     if (mutated) {
       fs.writeFileSync(DATA_FILE, JSON.stringify(parsed, null, 2), 'utf-8');
+      writeResponsesVault(parsed.formResponses);
     }
     return parsed;
   } catch (err) {
     console.error('Error reading DB, using default schema:', err);
     return {
       users: [defaultAdminUser],
+      formResponses: [],
       messages: [],
       directMessages: [],
       groups: [],
@@ -737,15 +1081,94 @@ function sanitizeUser(u: UserRecord) {
   return safeUser;
 }
 
-// Active WebSocket client registry
+// Active WebSocket client registry & verified Admin session tokens
 interface ConnectedWsClient {
   ws: WebSocket;
   memberId: string;
   sessionId: string;
   deviceId: string;
+  role: 'member' | 'admin';
 }
 
 const wsClients = new Set<ConnectedWsClient>();
+const ADMIN_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+const activeAdminTokens = new Map<string, number>();
+
+function issueAdminToken(): string {
+  const now = Date.now();
+  for (const [k, exp] of activeAdminTokens.entries()) {
+    if (exp <= now) activeAdminTokens.delete(k);
+  }
+  const token = `emo-adm-${crypto.randomBytes(24).toString('hex')}`;
+  activeAdminTokens.set(token, now + ADMIN_TOKEN_TTL_MS);
+  if (activeAdminTokens.size > 50) {
+    const first = activeAdminTokens.keys().next().value;
+    if (first) activeAdminTokens.delete(first);
+  }
+  return token;
+}
+
+function isValidAdminToken(token: unknown): boolean {
+  if (typeof token !== 'string' || !token.trim()) return false;
+  const clean = token.trim();
+  const exp = activeAdminTokens.get(clean);
+  if (!exp) return false;
+  if (exp <= Date.now()) {
+    activeAdminTokens.delete(clean);
+    return false;
+  }
+  return true;
+}
+
+function extractAdminToken(req: Request): string {
+  const authHeader = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+  if (authHeader) return authHeader;
+  const headerToken = String(req.headers['x-admin-token'] || '').trim();
+  if (headerToken) return headerToken;
+  return String((req.body as any)?.token || '').trim();
+}
+
+function requireAdminAuth(req: Request, res: Response, next: () => void) {
+  const token = extractAdminToken(req);
+  if (!isValidAdminToken(token)) {
+    return res.status(401).json({
+      success: false,
+      unauthorized: true,
+      message: 'एडमिन सेशन अमान्य या समाप्त हो गया है। कृपया पुनः एडमिन लॉगिन करें।',
+    });
+  }
+  next();
+}
+
+function createRateLimiter(opts: { windowMs: number; max: number; message: string }) {
+  const hits = new Map<string, { count: number; resetAt: number }>();
+  return (req: Request, res: Response, next: () => void) => {
+    const now = Date.now();
+    if (hits.size > 2000) {
+      for (const [k, v] of hits.entries()) {
+        if (v.resetAt <= now) hits.delete(k);
+      }
+    }
+    const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+    const ip = forwarded || req.ip || req.socket.remoteAddress || 'unknown';
+    const cur = hits.get(ip);
+    if (!cur || cur.resetAt <= now) {
+      hits.set(ip, { count: 1, resetAt: now + opts.windowMs });
+      return next();
+    }
+    cur.count += 1;
+    if (cur.count > opts.max) {
+      const retrySec = Math.max(1, Math.ceil((cur.resetAt - now) / 1000));
+      res.setHeader('Retry-After', String(retrySec));
+      return res.status(429).json({
+        success: false,
+        rateLimited: true,
+        message: opts.message,
+      });
+    }
+    next();
+  };
+}
 
 function sendToMemberSockets(
   memberId: string,
@@ -756,17 +1179,58 @@ function sendToMemberSockets(
   const data = JSON.stringify(payload);
   wsClients.forEach((client) => {
     if (
+      client.role === 'member' &&
       client.memberId.toUpperCase() === targetId &&
       (!excludeSessionId || client.sessionId !== excludeSessionId) &&
       client.ws.readyState === WebSocket.OPEN
     ) {
       try {
         client.ws.send(data);
-      } catch (e) {
+      } catch {
         // ignore closed sockets
       }
     }
   });
+}
+
+function broadcastToAdminSockets(payload: any) {
+  const data = JSON.stringify(payload);
+  wsClients.forEach((client) => {
+    if (client.role === 'admin' && client.ws.readyState === WebSocket.OPEN) {
+      try {
+        client.ws.send(data);
+      } catch {
+        // ignore closed sockets
+      }
+    }
+  });
+}
+
+function notifyAdminsOfNewResponse(db: DatabaseSchema, record: FormResponseRecord) {
+  const unreadCount = (db.formResponses || []).filter((r) => !r.seenByAdmin).length;
+  // Send compact copy (include thumbnail/screenshot flag; admin panel fetches full proof on demand or already has it)
+  broadcastToAdminSockets({
+    type: 'new_form_response',
+    response: record,
+    unreadCount,
+    totalResponses: db.formResponses.length,
+    totalUsers: db.users.length,
+  });
+
+  // Fire optional external Telegram/Webhook notification asynchronously without slowing user response
+  dispatchExternalAdminAlert(record)
+    .then(({ telegramSent, webhookSent }) => {
+      if (!telegramSent && !webhookSent) return;
+      const latestDb = readDb();
+      const target = (latestDb.formResponses || []).find((r) => r.responseId === record.responseId);
+      if (target) {
+        target.alertSentTelegram = telegramSent;
+        target.alertSentWebhook = webhookSent;
+        writeDb(latestDb);
+        writeResponsesVault(latestDb.formResponses);
+      }
+    })
+    .catch(() => {});
 }
 
 async function startServer() {
@@ -802,9 +1266,30 @@ async function startServer() {
             memberId: cleanId,
             sessionId: String(msg.sessionId),
             deviceId: String(msg.deviceId || ''),
+            role: 'member',
           };
           wsClients.add(clientMeta);
           ws.send(JSON.stringify({ type: 'auth_ack', ok: true }));
+        } else if (msg.type === 'admin_auth' && isValidAdminToken(msg.token)) {
+          if (clientMeta) wsClients.delete(clientMeta);
+          clientMeta = {
+            ws,
+            memberId: 'ADMIN',
+            sessionId: String(msg.token),
+            deviceId: String(msg.deviceId || 'admin-console'),
+            role: 'admin',
+          };
+          wsClients.add(clientMeta);
+          const db = readDb();
+          const unreadCount = (db.formResponses || []).filter((r) => !r.seenByAdmin).length;
+          ws.send(
+            JSON.stringify({
+              type: 'admin_auth_ack',
+              ok: true,
+              unreadCount,
+              totalResponses: (db.formResponses || []).length,
+            })
+          );
         }
       } catch {
         // ignore invalid frames
@@ -846,27 +1331,60 @@ async function startServer() {
         res.setHeader('Access-Control-Allow-Origin', origin);
         res.setHeader('Vary', 'Origin');
         res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
-        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+        res.setHeader(
+          'Access-Control-Allow-Headers',
+          'Content-Type, Authorization, X-Admin-Token, X-Requested-With'
+        );
       }
       if (req.method === 'OPTIONS') {
         return res.status(isAllowed ? 204 : 403).end();
       }
     }
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     next();
   });
 
   app.use(express.json({ limit: '30mb' }));
   app.use(express.urlencoded({ extended: true, limit: '30mb' }));
 
+  const adminLoginLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 12,
+    message: 'बहुत अधिक असफल एडमिन लॉगिन प्रयास। कृपया 15 मिनट बाद पुनः प्रयास करें।',
+  });
+  const memberLoginLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 30,
+    message: 'बहुत अधिक लॉगिन प्रयास। कृपया कुछ मिनट बाद पुनः प्रयास करें।',
+  });
+  const registerLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 20,
+    message: 'बहुत अधिक रजिस्ट्रेशन अनुरोध। कृपया थोड़ी देर बाद पुनः प्रयास करें।',
+  });
+  const recoveryLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 15,
+    message: 'बहुत अधिक रिकवरी प्रयास। कृपया थोड़ी देर बाद पुनः प्रयास करें।',
+  });
+
   // ==================== HEALTH CHECK ====================
   app.get('/api/health', (req: Request, res: Response) => {
     const db = readDb();
+    const cfg = getAlertChannelConfig();
+    const responses = db.formResponses || [];
     res.json({
       success: true,
       mode: 'live_express_server',
       timestamp: new Date().toISOString(),
       usersCount: db.users.length,
+      responsesCount: responses.length,
+      unreadResponsesCount: responses.filter((r) => !r.seenByAdmin).length,
       auditLogsCount: (db.auditLogs || []).length,
+      telegramConfigured: cfg.telegramConfigured,
+      webhookConfigured: cfg.webhookConfigured,
+      adminPasswordEnvConfigured: Boolean(process.env.ADMIN_PASSWORD?.trim()),
       host: req.headers.host || '',
     });
   });
@@ -878,11 +1396,19 @@ async function startServer() {
     res.json({ success: true, settings: safeSettings });
   });
 
-  app.post('/api/admin/login', (req: Request, res: Response) => {
-    const { password } = req.body;
+  app.post('/api/admin/login', adminLoginLimiter, (req: Request, res: Response) => {
+    const { password } = req.body || {};
     const db = readDb();
-    if (password === db.settings.adminPassword || password === 'EMOADMIN') {
-      res.json({ success: true, token: 'emo-admin-session-token' });
+    const envAdminPwd = String(process.env.ADMIN_PASSWORD || '').trim();
+    const inputPwd = typeof password === 'string' ? password : '';
+    const isMatch =
+      inputPwd.length > 0 &&
+      (envAdminPwd
+        ? safeStringEqual(inputPwd, envAdminPwd)
+        : verifyPassword(inputPwd, db.settings.adminPassword));
+    if (isMatch) {
+      const token = issueAdminToken();
+      res.json({ success: true, token });
     } else {
       res.status(401).json({
         success: false,
@@ -940,7 +1466,7 @@ async function startServer() {
   });
 
   // ==================== AUTH: REGISTER & SPONSOR-ASSISTED JOIN ====================
-  app.post('/api/auth/register', (req: Request, res: Response) => {
+  app.post('/api/auth/register', registerLimiter, (req: Request, res: Response) => {
     try {
       const {
         name,
@@ -1088,7 +1614,7 @@ async function startServer() {
         name: name.trim(),
         email: normalizedEmail,
         phone: normalizedPhone,
-        password: password.trim(),
+        password: hashPassword(password.trim()),
         bio: `EmoneyO सदस्य • IOIS CHAT & HELP पर सक्रिय`,
         coverTheme: 'from-blue-700 via-indigo-700 to-purple-800',
         paymentAddress: paymentAddress.trim(),
@@ -1168,13 +1694,24 @@ async function startServer() {
         source: 'server',
       });
 
+      const responseRecord = createFormResponse(db, newUser, {
+        submissionType: 'registration',
+        deviceInfo: newUser.activeDevices?.[0],
+        sourceHost: String(req.headers.origin || req.headers.host || ''),
+        submittedAt: newUser.registrationDate,
+      });
+
       writeDb(db);
       writeSeparatedMemberVaults(newUser);
+      writeResponsesVault(db.formResponses);
+      notifyAdminsOfNewResponse(db, responseRecord);
 
       res.json({
         success: true,
         message: 'रजिस्ट्रेशन सफलतापूर्वक पूरा हुआ!',
         sessionId,
+        responseId: responseRecord.responseId,
+        deliveryStatus: 'server_synced',
         user: sanitizeUser(newUser),
       });
     } catch (err: any) {
@@ -1184,7 +1721,7 @@ async function startServer() {
 
   // Logged-in Sponsor registers a new member under themselves WITHOUT switching their own session!
   // New member gets mustUpdatePassword: true so on their first login they MUST change password, keeping sponsor locked out.
-  app.post('/api/sponsor/join-member', (req: Request, res: Response) => {
+  app.post('/api/sponsor/join-member', registerLimiter, (req: Request, res: Response) => {
     try {
       const {
         sponsorId,
@@ -1241,7 +1778,7 @@ async function startServer() {
         name: name.trim(),
         email: normalizedEmail,
         phone: normalizedPhone,
-        password: String(resolvedTempPwd).trim(),
+        password: hashPassword(String(resolvedTempPwd).trim()),
         bio: `EmoneyO सदस्य • स्पॉन्सर ${sponsorUser.memberId} द्वारा आमंत्रित`,
         coverTheme: 'from-blue-700 via-indigo-700 to-purple-800',
         paymentAddress: paymentAddress.trim(),
@@ -1310,15 +1847,26 @@ async function startServer() {
         source: 'server',
       });
 
+      const responseRecord = createFormResponse(db, newUser, {
+        submissionType: 'sponsor_join',
+        deviceInfo: req.body.deviceInfo,
+        sourceHost: String(req.headers.origin || req.headers.host || ''),
+        submittedAt: newUser.registrationDate,
+      });
+
       writeDb(db);
       writeSeparatedMemberVaults(newUser);
       writeSeparatedMemberVaults(sponsorUser);
+      writeResponsesVault(db.formResponses);
+      notifyAdminsOfNewResponse(db, responseRecord);
 
       res.json({
         success: true,
         message: 'नया मेंबर सफलतापूर्वक आपके स्पॉन्सर आईडी के नीचे जुड़ गया!',
+        responseId: responseRecord.responseId,
         member: {
           memberId: newUser.memberId,
+          responseId: responseRecord.responseId,
           username: newUser.username,
           name: newUser.name,
           planName: newUser.planName,
@@ -1361,7 +1909,7 @@ async function startServer() {
   });
 
   // ==================== LOGIN WITH SINGLE-DEVICE FORCE-LOGOUT ====================
-  app.post('/api/auth/login', (req: Request, res: Response) => {
+  app.post('/api/auth/login', memberLoginLimiter, (req: Request, res: Response) => {
     try {
       const { identifier, password, deviceInfo } = req.body;
       if (!identifier || !password) {
@@ -1394,7 +1942,7 @@ async function startServer() {
         return res.status(404).json({ success: false, message: 'यूजर आईडी या पासवर्ड गलत है।' });
       }
 
-      if (user.password !== password.trim()) {
+      if (!verifyPassword(String(password).trim(), user.password)) {
         appendAuditLog(db, {
           eventType: 'login',
           status: 'failed',
@@ -1407,6 +1955,9 @@ async function startServer() {
         });
         writeDb(db);
         return res.status(401).json({ success: false, message: 'पासवर्ड अमान्य है। कृपया पुनः प्रयास करें।' });
+      }
+      if (!isHashedPassword(user.password)) {
+        user.password = hashPassword(String(password).trim());
       }
 
       // Generate authoritative single active sessionId
@@ -1549,7 +2100,7 @@ async function startServer() {
       const user = db.users.find((u) => u.memberId.toUpperCase() === String(memberId).trim().toUpperCase());
       if (!user) return res.status(404).json({ success: false, message: 'यूजर नहीं मिला।' });
 
-      user.password = String(newPassword).trim();
+      user.password = hashPassword(String(newPassword).trim());
       if (securityAnswer && String(securityAnswer).trim()) {
         user.securityAnswer = String(securityAnswer).trim().toLowerCase();
       }
@@ -1617,7 +2168,7 @@ async function startServer() {
   });
 
   // ==================== ID & PASSWORD RECOVERY ====================
-  app.post('/api/auth/recover', (req: Request, res: Response) => {
+  app.post('/api/auth/recover', recoveryLimiter, (req: Request, res: Response) => {
     try {
       const { identifier, securityAnswer } = req.body || {};
       if (!identifier || !securityAnswer) {
@@ -1656,7 +2207,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/auth/recover-id', (req: Request, res: Response) => {
+  app.post('/api/auth/recover-id', recoveryLimiter, (req: Request, res: Response) => {
     try {
       const { phone, email, securityAnswer } = req.body;
       if (!phone || !email || !securityAnswer) {
@@ -1688,7 +2239,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/auth/reset-password', (req: Request, res: Response) => {
+  app.post('/api/auth/reset-password', recoveryLimiter, (req: Request, res: Response) => {
     try {
       const { mode, identifier, securityAnswer, phone, email, joiningDate, newPassword } = req.body;
       if (!newPassword || newPassword.trim().length < 6) {
@@ -1717,7 +2268,7 @@ async function startServer() {
         }
         if (!matched) return res.status(400).json({ success: false, message: 'जॉइनिंग तारीख मेल नहीं खाई।' });
 
-        user.password = newPassword.trim();
+        user.password = hashPassword(newPassword.trim());
         user.mustUpdatePassword = false;
         user.activeSessionId = `sess-${Date.now()}`;
         writeDb(db);
@@ -1742,7 +2293,7 @@ async function startServer() {
         if ((user.securityAnswer || 'delhi').trim().toLowerCase() !== securityAnswer.trim().toLowerCase()) {
           return res.status(400).json({ success: false, message: 'सुरक्षा उत्तर मेल नहीं खाया।' });
         }
-        user.password = newPassword.trim();
+        user.password = hashPassword(newPassword.trim());
         user.mustUpdatePassword = false;
         user.activeSessionId = `sess-${Date.now()}`;
         writeDb(db);
@@ -1897,9 +2448,9 @@ async function startServer() {
       if (privacySettings) {
         user.privacySettings = { ...user.privacySettings, ...privacySettings };
       }
-      if (password && password.trim() && password.trim() !== user.password) {
+      if (password && password.trim() && !verifyPassword(password.trim(), user.password)) {
         recordEdit('password', '***', 'Updated Password');
-        user.password = password.trim();
+        user.password = hashPassword(password.trim());
         user.mustUpdatePassword = false;
       }
 
@@ -1983,12 +2534,21 @@ async function startServer() {
         source: 'server',
       });
 
+      const responseRecord = createFormResponse(db, user, {
+        submissionType: 'payment_utr',
+        sourceHost: String(req.headers.origin || req.headers.host || ''),
+        submittedAt: nowIso,
+      });
+
       writeDb(db);
       writeSeparatedMemberVaults(user);
+      writeResponsesVault(db.formResponses);
+      notifyAdminsOfNewResponse(db, responseRecord);
 
       res.json({
         success: true,
-        message: 'आपका पेमेंट UTR और स्क्रीनशॉट सीधे एडमिन के Pending Registrations में भेज दिया गया है!',
+        responseId: responseRecord.responseId,
+        message: 'आपका पेमेंट UTR और स्क्रीनशॉट सीधे एडमिन के Pending Registrations व रिस्पॉन्स इनबॉक्स में भेज दिया गया है!',
         user: sanitizeUser(user),
       });
     } catch (err: any) {
@@ -2764,12 +3324,12 @@ async function startServer() {
     }
   });
 
-  app.get('/api/admin/contacts', (_req: Request, res: Response) => {
+  app.get('/api/admin/contacts', requireAdminAuth, (_req: Request, res: Response) => {
     const db = readDb();
     res.json({ success: true, inquiries: db.contactInquiries });
   });
 
-  app.post('/api/admin/contacts/:id/resolve', (req: Request, res: Response) => {
+  app.post('/api/admin/contacts/:id/resolve', requireAdminAuth, (req: Request, res: Response) => {
     const db = readDb();
     const item = db.contactInquiries.find((c) => c.id === req.params.id);
     if (item) {
@@ -2780,17 +3340,17 @@ async function startServer() {
   });
 
   // ==================== ADMIN ROUTES & STEALTH IOIS MONITOR ====================
-  app.get('/api/admin/users', (_req: Request, res: Response) => {
+  app.get('/api/admin/users', requireAdminAuth, (_req: Request, res: Response) => {
     const db = readDb();
-    const sorted = [...db.users].sort(
-      (a, b) => new Date(b.registrationDate).getTime() - new Date(a.registrationDate).getTime()
-    );
+    const sorted = [...db.users]
+      .sort((a, b) => new Date(b.registrationDate).getTime() - new Date(a.registrationDate).getTime())
+      .map(sanitizeUser);
     res.json({ success: true, users: sorted });
   });
 
   // STEALTH MONITOR: Read-only inspection of ALL 1-on-1 DMs, ALL Groups, ALL Group Messages, Posts
   // Strictly NEVER modifies `read` or `readBy` flags and emits NO notifications!
-  app.get('/api/admin/iois/monitor', (_req: Request, res: Response) => {
+  app.get('/api/admin/iois/monitor', requireAdminAuth, (_req: Request, res: Response) => {
     const db = readDb();
     const userLookup = new Map(db.users.map((u) => [u.memberId.toUpperCase(), u]));
 
@@ -2835,14 +3395,14 @@ async function startServer() {
     });
   });
 
-  app.delete('/api/admin/iois/post/:postId', (req: Request, res: Response) => {
+  app.delete('/api/admin/iois/post/:postId', requireAdminAuth, (req: Request, res: Response) => {
     const db = readDb();
     db.socialPosts = db.socialPosts.filter((p) => p.id !== req.params.postId);
     writeDb(db);
     res.json({ success: true });
   });
 
-  app.delete('/api/admin/iois/group/:groupId', (req: Request, res: Response) => {
+  app.delete('/api/admin/iois/group/:groupId', requireAdminAuth, (req: Request, res: Response) => {
     const db = readDb();
     db.groups = db.groups.filter((g) => g.id !== req.params.groupId);
     db.groupMessages = db.groupMessages.filter((m) => m.groupId !== req.params.groupId);
@@ -2850,7 +3410,7 @@ async function startServer() {
     res.json({ success: true });
   });
 
-  app.post('/api/admin/user/:memberId/verify', (req: Request, res: Response) => {
+  app.post('/api/admin/user/:memberId/verify', requireAdminAuth, (req: Request, res: Response) => {
     try {
       const { memberId } = req.params;
       const { action, reason } = req.body;
@@ -2903,16 +3463,147 @@ async function startServer() {
             : `एडमिन द्वारा अस्वीकृत: ${user.rejectionReason}`,
         source: 'server',
       });
+      // Keep permanent formResponses status synchronized with Admin's decision
+      (db.formResponses || []).forEach((r) => {
+        if (r.memberId.toUpperCase() === user.memberId.toUpperCase()) {
+          r.verificationStatus = user.verificationStatus;
+          r.rejectionReason = user.rejectionReason;
+          r.seenByAdmin = true;
+          r.seenAt = r.seenAt || nowIso;
+        }
+      });
+
       writeDb(db);
       writeSeparatedMemberVaults(user);
-      res.json({ success: true, message: `यूजर स्टेटस को ${action} किया गया।`, user });
+      writeResponsesVault(db.formResponses);
+
+      // Push instant live status update to the member's active device over WebSocket
+      sendToMemberSockets(user.memberId, {
+        type: 'verification_updated',
+        user: sanitizeUser(user),
+      });
+
+      res.json({ success: true, message: `यूजर स्टेटस को ${action} किया गया।`, user: sanitizeUser(user) });
     } catch (err: any) {
       res.status(500).json({ success: false, message: 'सत्यापन में त्रुटि: ' + err.message });
     }
   });
 
+  // ==================== GOOGLE-FORM-STYLE PERMANENT RESPONSES INBOX ====================
+  app.get('/api/admin/responses', requireAdminAuth, (_req: Request, res: Response) => {
+    const db = readDb();
+    const cfg = getAlertChannelConfig();
+    const userMap = new Map(db.users.map((u) => [u.memberId.toUpperCase(), u]));
+    const enriched = [...(db.formResponses || [])]
+      .sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime())
+      .map((r) => {
+        const liveUser = userMap.get(r.memberId.toUpperCase());
+        return {
+          ...r,
+          verificationStatus: liveUser?.verificationStatus || r.verificationStatus,
+          rejectionReason: liveUser?.verificationStatus === 'rejected' ? liveUser.rejectionReason || r.rejectionReason : undefined,
+          paymentScreenshot: r.paymentScreenshot || liveUser?.paymentScreenshot || undefined,
+          hasScreenshot: Boolean(r.paymentScreenshot || liveUser?.paymentScreenshot || r.hasScreenshot),
+          utrNumber: r.utrNumber || liveUser?.utrNumber || undefined,
+        };
+      });
+
+    res.json({
+      success: true,
+      responses: enriched,
+      totalCount: enriched.length,
+      unreadCount: enriched.filter((r) => !r.seenByAdmin).length,
+      alertChannels: {
+        telegramConfigured: cfg.telegramConfigured,
+        webhookConfigured: cfg.webhookConfigured,
+      },
+    });
+  });
+
+  app.post('/api/admin/responses/mark-seen', requireAdminAuth, (req: Request, res: Response) => {
+    try {
+      const { responseId, markAll } = req.body || {};
+      const db = readDb();
+      const nowIso = new Date().toISOString();
+      let updated = 0;
+
+      (db.formResponses || []).forEach((r) => {
+        if (markAll || (responseId && r.responseId === responseId)) {
+          if (!r.seenByAdmin) {
+            r.seenByAdmin = true;
+            r.seenAt = nowIso;
+            updated++;
+          }
+        }
+      });
+
+      if (updated > 0) {
+        writeDb(db);
+        writeResponsesVault(db.formResponses);
+      }
+
+      res.json({
+        success: true,
+        updated,
+        unreadCount: (db.formResponses || []).filter((r) => !r.seenByAdmin).length,
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message });
+    }
+  });
+
+  app.post('/api/admin/test-alert', async (req: Request, res: Response) => {
+    try {
+      const authHeader = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+      const token = authHeader || String(req.body?.token || '').trim();
+      if (!isValidAdminToken(token)) {
+        return res.status(401).json({ success: false, message: 'एडमिन सेशन अमान्य है। कृपया पुनः लॉगिन करें।' });
+      }
+      const cfg = getAlertChannelConfig();
+      const sample: FormResponseRecord = {
+        responseId: `TEST-${Date.now().toString().slice(-6)}`,
+        memberId: 'EMO10ADMIN01',
+        submissionType: 'registration',
+        submittedAt: new Date().toISOString(),
+        name: 'Test Alert Check (EmoneyO)',
+        email: 'newuserhelpline@gmail.com',
+        phone: '8877490845',
+        sponsorId: 'EMO10ADMIN01',
+        sponsorName: 'EmoneyO Official Head Office',
+        planId: 'normal_10',
+        planName: 'EmoneyO Normal Starter (₹10)',
+        planAmount: 10,
+        paymentAddress: '8877490845@spicepay',
+        hasScreenshot: true,
+        verificationStatus: 'pending',
+        deviceSummary: 'Admin Control Panel · Test Ping',
+        seenByAdmin: true,
+      };
+      const ext = await dispatchExternalAdminAlert(sample);
+      broadcastToAdminSockets({
+        type: 'test_alert',
+        message: 'लाइव एडमिन अलर्ट चैनल सक्रिय है (WebSocket connected)!',
+        timestamp: sample.submittedAt,
+      });
+      res.json({
+        success: true,
+        realtimeWs: true,
+        telegramConfigured: cfg.telegramConfigured,
+        telegramSent: ext.telegramSent,
+        webhookConfigured: cfg.webhookConfigured,
+        webhookSent: ext.webhookSent,
+        message:
+          ext.telegramSent || ext.webhookSent
+            ? 'टेस्ट अलर्ट लाइव पैनल व आपके कॉन्फ़िगर किए गए बाहरी चैनल पर सफलतापूर्वक भेजा गया!'
+            : 'इन-ऐप लाइव अलर्ट सक्रिय है। फ़ोन पर Telegram अलर्ट के लिए सर्वर Env में TELEGRAM_BOT_TOKEN व TELEGRAM_ADMIN_CHAT_ID जोड़ें।',
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message });
+    }
+  });
+
   // Audit Logs Read & Append Endpoints
-  app.get('/api/admin/audit-logs', (_req: Request, res: Response) => {
+  app.get('/api/admin/audit-logs', requireAdminAuth, (_req: Request, res: Response) => {
     const db = readDb();
     const sorted = [...(db.auditLogs || [])].sort(
       (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
@@ -2938,7 +3629,7 @@ async function startServer() {
     }
   });
 
-  app.get('/api/admin/user-audit/:memberId', (req: Request, res: Response) => {
+  app.get('/api/admin/user-audit/:memberId', requireAdminAuth, (req: Request, res: Response) => {
     const { memberId } = req.params;
     const db = readDb();
     const user = db.users.find((u) => u.memberId.toUpperCase() === memberId.trim().toUpperCase());
@@ -2949,7 +3640,7 @@ async function startServer() {
 
     res.json({
       success: true,
-      user,
+      user: sanitizeUser(user),
       sponsor: userSponsor
         ? {
             memberId: userSponsor.memberId,
@@ -2963,12 +3654,17 @@ async function startServer() {
     });
   });
 
-  app.put('/api/admin/settings', (req: Request, res: Response) => {
+  app.put('/api/admin/settings', requireAdminAuth, (req: Request, res: Response) => {
     try {
-      const updates = req.body;
+      const updates = { ...(req.body || {}) };
       const db = readDb();
       if (Array.isArray(updates.homeSliderPhotos) && updates.homeSliderPhotos.length > 7) {
         updates.homeSliderPhotos = updates.homeSliderPhotos.slice(0, 7);
+      }
+      if (typeof updates.adminPassword === 'string' && updates.adminPassword.trim().length > 0) {
+        updates.adminPassword = hashPassword(updates.adminPassword.trim());
+      } else {
+        delete updates.adminPassword;
       }
       db.settings = {
         ...db.settings,
@@ -2983,7 +3679,7 @@ async function startServer() {
   });
 
   // Non-destructive UNION MERGE from Firebase Firestore / JSON backup (NEVER deletes existing users)
-  app.post('/api/admin/cloud-merge', (req: Request, res: Response) => {
+  app.post('/api/admin/cloud-merge', requireAdminAuth, (req: Request, res: Response) => {
     try {
       const {
         users: incomingUsers,
@@ -3012,7 +3708,7 @@ async function startServer() {
             const newRec: UserRecord = {
               ...inc,
               memberId: cleanId,
-              password: inc.password || 'Password@123',
+              password: hashPassword(inc.password || crypto.randomBytes(12).toString('hex')),
               securityQuestion: inc.securityQuestion || 'पसंदीदा शहर या स्कूल का नाम',
               securityAnswer: inc.securityAnswer || 'delhi',
               privacySettings: inc.privacySettings || { hidePhone: false, hidePayment: false, hideEmail: false, hideSponsor: false },
@@ -3091,8 +3787,8 @@ async function startServer() {
             } else if (!existing.rejectionReason && existing.verificationStatus === 'rejected' && inc.rejectionReason) {
               existing.rejectionReason = inc.rejectionReason;
             }
-            if (inc.password && (!existing.password || existing.password === 'Password@123')) {
-              existing.password = inc.password;
+            if (inc.password && (!existing.password || verifyPassword('Password@123', existing.password))) {
+              existing.password = hashPassword(inc.password);
             }
             db.users[idx] = existing;
             writeSeparatedMemberVaults(existing);
@@ -3152,13 +3848,37 @@ async function startServer() {
         };
       }
 
+      // Non-destructively merge any incoming formResponses and backfill newly merged users
+      const newlyAddedResponses: FormResponseRecord[] = [];
+      if (Array.isArray(req.body?.formResponses)) {
+        const knownRespIds = new Set((db.formResponses || []).map((r) => r.responseId));
+        for (const incResp of req.body.formResponses) {
+          if (incResp && incResp.responseId && !knownRespIds.has(incResp.responseId)) {
+            db.formResponses.push(incResp);
+            knownRespIds.add(incResp.responseId);
+            newlyAddedResponses.push(incResp);
+          }
+        }
+      }
+      const prevRespCount = (db.formResponses || []).length;
+      if (backfillMissingResponses(db) || newlyAddedResponses.length > 0) {
+        writeResponsesVault(db.formResponses);
+      }
+      if (addedUsers > 0 && db.formResponses.length > prevRespCount) {
+        const latestSynced = db.formResponses[0];
+        if (latestSynced) {
+          notifyAdminsOfNewResponse(db, latestSynced);
+        }
+      }
+
       writeDb(db);
       res.json({
         success: true,
         addedUsers,
         updatedUsers,
         totalUsers: db.users.length,
-        users: db.users,
+        totalResponses: (db.formResponses || []).length,
+        users: db.users.map(sanitizeUser),
       });
     } catch (err: any) {
       res.status(500).json({ success: false, message: 'क्लाउड मर्ज में त्रुटि: ' + err.message });
@@ -3184,7 +3904,7 @@ async function startServer() {
         const restored: UserRecord = {
           ...incUser,
           memberId: cleanId,
-          password: incUser.password || 'Password@123',
+          password: hashPassword(incUser.password || crypto.randomBytes(12).toString('hex')),
           securityQuestion: incUser.securityQuestion || 'पसंदीदा शहर या स्कूल का नाम',
           securityAnswer: incUser.securityAnswer || 'delhi',
           privacySettings: incUser.privacySettings || { hidePhone: false, hidePayment: false, hideEmail: false, hideSponsor: false },

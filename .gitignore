@@ -4,5 +4,11 @@ dist/
 coverage/
 .DS_Store
 *.log
+*.bak
 .env*
 !.env.example
+
+# Private runtime database, separated member vaults & uploaded chat screenshots
+server-data.json
+server-vaults/
+public/assets/aistudio/

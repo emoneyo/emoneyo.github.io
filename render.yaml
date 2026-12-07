@@ -12,7 +12,16 @@ services:
         value: https://emoneyo.github.io
       - key: EMO_DATA_DIR
         value: /var/data
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_ADMIN_CHAT_ID
+        sync: false
+      - key: ADMIN_ALERT_WEBHOOK_URL
+        sync: false
     disk:
       name: emoneyo-data
       mountPath: /var/data
       sizeGB: 1
+

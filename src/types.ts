@@ -47,6 +47,7 @@ export interface ProfileViewRecord {
 
 export interface User {
   memberId: string;
+  responseId?: string;
   username?: string;
   name: string;
   email: string;
@@ -263,3 +264,33 @@ export interface IncompleteRegistrationRecord {
   payload: any;
   user?: User;
 }
+
+export interface FormResponseRecord {
+  responseId: string;
+  memberId: string;
+  submissionType: 'registration' | 'sponsor_join' | 'payment_utr' | 'cloud_sync';
+  submittedAt: string;
+  name: string;
+  username?: string;
+  email: string;
+  phone: string;
+  sponsorId: string;
+  sponsorName: string;
+  planId: string;
+  planName: string;
+  planAmount: number;
+  paymentAddress: string;
+  accountHolderType?: 'self' | 'parent';
+  utrNumber?: string;
+  hasScreenshot: boolean;
+  paymentScreenshot?: string;
+  verificationStatus: 'pending' | 'approved' | 'rejected';
+  rejectionReason?: string;
+  deviceSummary?: string;
+  sourceHost?: string;
+  seenByAdmin: boolean;
+  seenAt?: string;
+  alertSentTelegram?: boolean;
+  alertSentWebhook?: boolean;
+}
+

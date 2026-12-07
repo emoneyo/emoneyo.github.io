@@ -52,6 +52,8 @@ import {
   Server,
   WifiOff,
   ClipboardPaste,
+  Inbox,
+  BellRing,
 } from 'lucide-react';
 import {
   User,
@@ -66,16 +68,20 @@ import {
   SocialPost,
   ContactInquiry,
   AuditLogEntry,
+  FormResponseRecord,
 } from '../types';
 import { EmoLogo, EmoneyOSpan } from './EmoLogo';
 import { LiveAvatarFrame, ALL_AVATAR_FRAMES } from './LiveAvatarFrame';
+import { AdminResponsesView } from './AdminResponsesView';
 import {
   api,
   getRemoteApiBaseUrl,
   setRemoteApiBaseUrl,
   subscribeCrossTabSync,
+  resolveWebSocketUrl,
 } from '../services/api';
 import { readFileAsCompressedDataUrl } from '../utils/imageCompress';
+import { playNewResponseChime, showBrowserNotification } from '../utils/notifySound';
 
 interface AdminPanelProps {
   isOpen: boolean;
@@ -94,6 +100,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [adminPasswordInput, setAdminPasswordInput] = useState<string>('');
   const [loginError, setLoginError] = useState<string>('');
   const [isVerifyingPassword, setIsVerifyingPassword] = useState<boolean>(false);
+  const [needsOfflineSetup, setNeedsOfflineSetup] = useState<boolean>(false);
+  const [offlineServerUrlInput, setOfflineServerUrlInput] = useState<string>(() => getRemoteApiBaseUrl());
+  const [offlinePasscodeInput, setOfflinePasscodeInput] = useState<string>('');
+  const [offlineSetupNotice, setOfflineSetupNotice] = useState<string>('');
 
   // Users list & filters
   const [users, setUsers] = useState<User[]>([]);
@@ -114,8 +124,50 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   // Screenshot viewer modal
   const [viewScreenshotUrl, setViewScreenshotUrl] = useState<string | null>(null);
 
-  // Admin CMS Settings Tab
-  const [adminActiveTab, setAdminActiveTab] = useState<'users' | 'sheets' | 'audit_logs' | 'settings' | 'broadcast' | 'iois_monitor'>('users');
+  // Admin CMS Settings Tab (Default: Google-Form-style permanent Responses inbox)
+  const [adminActiveTab, setAdminActiveTab] = useState<
+    'responses' | 'users' | 'sheets' | 'audit_logs' | 'settings' | 'broadcast' | 'iois_monitor'
+  >('responses');
+
+  // Permanent Google-Form-Style Responses & Real-Time Creator Alerts State
+  const [formResponses, setFormResponses] = useState<FormResponseRecord[]>([]);
+  const [unreadResponsesCount, setUnreadResponsesCount] = useState<number>(0);
+  const [isLoadingResponses, setIsLoadingResponses] = useState<boolean>(false);
+  const [alertChannels, setAlertChannels] = useState<{
+    telegramConfigured: boolean;
+    webhookConfigured: boolean;
+  }>({ telegramConfigured: false, webhookConfigured: false });
+  const [adminWsConnected, setAdminWsConnected] = useState<boolean>(false);
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('emo_admin_sound_enabled') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const soundEnabledRef = useRef<boolean>(soundEnabled);
+  useEffect(() => {
+    soundEnabledRef.current = soundEnabled;
+    try {
+      localStorage.setItem('emo_admin_sound_enabled', soundEnabled ? 'true' : 'false');
+    } catch {
+      // ignore
+    }
+  }, [soundEnabled]);
+  const [liveAlertBanner, setLiveAlertBanner] = useState<{
+    responseId: string;
+    name: string;
+    memberId: string;
+    planAmount: number;
+    submissionType: string;
+    submittedAt: string;
+  } | null>(null);
+  const [focusResponseId, setFocusResponseId] = useState<string | null>(null);
+  const [isSendingTestAlert, setIsSendingTestAlert] = useState<boolean>(false);
+  const [testAlertFeedback, setTestAlertFeedback] = useState<string>('');
+  const knownResponseIdsRef = useRef<Set<string>>(new Set());
+  const hasSeededKnownResponsesRef = useRef<boolean>(false);
+
   const [settingsForm, setSettingsForm] = useState<SystemSettings>(systemSettings);
   const [isSavingSettings, setIsSavingSettings] = useState<boolean>(false);
   const [settingsSuccess, setSettingsSuccess] = useState<string>('');
@@ -161,6 +213,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     mode: 'live_server' | 'static_local_only';
     apiBase: string;
     isStaticHost: boolean;
+    serverUsersCount?: number;
+    responsesCount?: number;
+    unreadResponsesCount?: number;
+    telegramConfigured?: boolean;
+    webhookConfigured?: boolean;
     hostLabel?: string;
   }>({ checked: false, connected: false, mode: 'static_local_only', apiBase: '', isStaticHost: false });
   const [remoteApiUrlInput, setRemoteApiUrlInput] = useState<string>(() => getRemoteApiBaseUrl());
@@ -437,11 +494,212 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setSheetsMsg(`✅ कुल ${users.length} सदस्यों की लाइव Excel/CSV शीट डाउनलोड हो गई!`);
   };
 
+  const triggerCreatorAlertForResponse = (rec: FormResponseRecord) => {
+    if (soundEnabledRef.current) {
+      playNewResponseChime();
+    }
+    const typeLabel =
+      rec.submissionType === 'sponsor_join'
+        ? 'स्पॉन्सर जॉइन'
+        : rec.submissionType === 'payment_utr'
+        ? 'पेमेंट UTR अपडेट'
+        : 'नया रजिस्ट्रेशन';
+    showBrowserNotification(
+      `EmoneyO • ${typeLabel}`,
+      `${rec.name} (${rec.memberId}) — ₹${rec.planAmount} · ${rec.phone}`,
+      rec.responseId
+    );
+    setLiveAlertBanner({
+      responseId: rec.responseId,
+      name: rec.name,
+      memberId: rec.memberId,
+      planAmount: rec.planAmount,
+      submissionType: typeLabel,
+      submittedAt: rec.submittedAt,
+    });
+  };
+
+  const fetchAdminResponses = async (silent = false, allowAlert = false) => {
+    if (!silent) setIsLoadingResponses(true);
+    try {
+      const res = await api.getAdminResponses();
+      if (res?.unauthorized) {
+        setIsAuthenticated(false);
+        setLoginError('एडमिन सेशन समाप्त हो गया है। कृपया पुनः लॉगिन करें।');
+        return;
+      }
+      if (res?.success) {
+        const list = res.responses || [];
+        if (hasSeededKnownResponsesRef.current && allowAlert) {
+          const brandNew = list.find(
+            (r) => !knownResponseIdsRef.current.has(r.responseId) && !r.seenByAdmin
+          );
+          if (brandNew) {
+            triggerCreatorAlertForResponse(brandNew);
+          }
+        }
+        list.forEach((r) => knownResponseIdsRef.current.add(r.responseId));
+        hasSeededKnownResponsesRef.current = true;
+        setFormResponses(list);
+        setUnreadResponsesCount(res.unreadCount);
+        setAlertChannels(res.alertChannels);
+      }
+    } catch {
+      // ignore transient error
+    } finally {
+      if (!silent) setIsLoadingResponses(false);
+    }
+  };
+
+  const handleMarkResponseSeen = async (responseId: string) => {
+    setFormResponses((prev) =>
+      prev.map((r) =>
+        r.responseId === responseId
+          ? { ...r, seenByAdmin: true, seenAt: r.seenAt || new Date().toISOString() }
+          : r
+      )
+    );
+    const res = await api.markResponsesSeen({ responseId });
+    setUnreadResponsesCount(res.unreadCount);
+    if (liveAlertBanner?.responseId === responseId) {
+      setLiveAlertBanner(null);
+    }
+  };
+
+  const handleMarkAllResponsesSeen = async () => {
+    const nowIso = new Date().toISOString();
+    setFormResponses((prev) =>
+      prev.map((r) => ({ ...r, seenByAdmin: true, seenAt: r.seenAt || nowIso }))
+    );
+    setUnreadResponsesCount(0);
+    setLiveAlertBanner(null);
+    await api.markResponsesSeen({ markAll: true });
+  };
+
+  const handleSendTestAlert = async () => {
+    setIsSendingTestAlert(true);
+    setTestAlertFeedback('');
+    if (soundEnabledRef.current) {
+      playNewResponseChime();
+    }
+    showBrowserNotification(
+      'EmoneyO • टेस्ट अलर्ट सफल',
+      'लाइव एडमिन रिस्पॉन्स अलर्ट ध्वनि व नोटिफिकेशन काम कर रहे हैं।',
+      'emoneyo-test-alert'
+    );
+    try {
+      const res = await api.sendTestAdminAlert();
+      if (res?.success) {
+        const parts = ['WebSocket लाइव अलर्ट सक्रिय'];
+        if (res.telegramConfigured) {
+          parts.push(res.telegramSent ? 'Telegram मैसेज भेजा गया' : 'Telegram भेजने में त्रुटि');
+        }
+        if (res.webhookConfigured) {
+          parts.push(res.webhookSent ? 'Webhook भेजा गया' : 'Webhook भेजने में त्रुटि');
+        }
+        setTestAlertFeedback(`टेस्ट अलर्ट सफल: ${parts.join(' · ')}`);
+      } else {
+        setTestAlertFeedback(
+          res?.message || 'लोकल ध्वनि टेस्ट चला — लाइव सर्वर टेस्ट हेतु बैकएंड जोड़ें।'
+        );
+      }
+    } finally {
+      setIsSendingTestAlert(false);
+    }
+  };
+
+  const handleSaveRemoteApiFromResponses = async (url: string) => {
+    const saved = setRemoteApiBaseUrl(url);
+    setRemoteApiUrlInput(saved);
+    await refreshConnectionStatus();
+    await fetchAdminUsers(true);
+    await fetchAdminResponses(true, false);
+    showAdminToast(
+      'success',
+      saved
+        ? `सेंट्रल सर्वर URL अपडेट हुआ: ${saved}`
+        : 'कस्टम सर्वर URL हटाया गया (डिफ़ॉल्ट होस्ट सक्रिय)।'
+    );
+  };
+
+  // Dedicated Real-Time Admin WebSocket for instant Google-Form-style submission alerts
+  useEffect(() => {
+    if (!isOpen || !isAuthenticated) {
+      setAdminWsConnected(false);
+      return;
+    }
+    const wsUrl = resolveWebSocketUrl();
+    const token = api.getAdminToken();
+    if (!wsUrl || !token) {
+      setAdminWsConnected(false);
+      return;
+    }
+    let ws: WebSocket | null = null;
+    try {
+      ws = new WebSocket(wsUrl);
+      ws.onopen = () => {
+        ws?.send(JSON.stringify({ type: 'admin_auth', token }));
+      };
+      ws.onmessage = (event) => {
+        try {
+          const parsed = JSON.parse(event.data);
+          if (parsed?.type === 'admin_auth_ack') {
+            setAdminWsConnected(true);
+            if (typeof parsed.unreadCount === 'number') {
+              setUnreadResponsesCount(parsed.unreadCount);
+            }
+          } else if (parsed?.type === 'new_form_response' && parsed.response) {
+            const incoming = parsed.response as FormResponseRecord;
+            const isFresh = !knownResponseIdsRef.current.has(incoming.responseId);
+            knownResponseIdsRef.current.add(incoming.responseId);
+            hasSeededKnownResponsesRef.current = true;
+            setFormResponses((prev) => {
+              const rest = prev.filter((r) => r.responseId !== incoming.responseId);
+              return [incoming, ...rest];
+            });
+            if (typeof parsed.unreadCount === 'number') {
+              setUnreadResponsesCount(parsed.unreadCount);
+            } else if (isFresh && !incoming.seenByAdmin) {
+              setUnreadResponsesCount((c) => c + 1);
+            }
+            if (isFresh) {
+              triggerCreatorAlertForResponse(incoming);
+            }
+            void fetchAdminUsers(true);
+            void fetchAuditLogsData(true);
+          } else if (parsed?.type === 'test_alert') {
+            setTestAlertFeedback(
+              parsed.message || 'लाइव एडमिन अलर्ट चैनल सक्रिय है (WebSocket connected)!'
+            );
+          }
+        } catch {
+          // ignore malformed packet
+        }
+      };
+      ws.onclose = () => setAdminWsConnected(false);
+      ws.onerror = () => setAdminWsConnected(false);
+    } catch {
+      setAdminWsConnected(false);
+    }
+    return () => {
+      setAdminWsConnected(false);
+      try {
+        ws?.close();
+      } catch {
+        // ignore
+      }
+    };
+  }, [isOpen, isAuthenticated, backendStatus.apiBase]);
+
   useEffect(() => {
     if (isOpen && isAuthenticated) {
       fetchAllMessages();
       fetchAuditLogsData(true);
+      void fetchAdminResponses(true, false);
       const unsubscribeSync = subscribeCrossTabSync((reason) => {
+        if (reason === 'responses' || reason === 'storage') {
+          void fetchAdminResponses(true, true);
+        }
         if (reason === 'users' || reason === 'storage') {
           fetchAdminUsers(true);
         }
@@ -454,7 +712,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       });
       const interval = setInterval(() => {
         fetchAllMessages();
-        if (adminActiveTab === 'users' || adminActiveTab === 'sheets') {
+        void fetchAdminResponses(true, true);
+        if (adminActiveTab === 'users' || adminActiveTab === 'sheets' || adminActiveTab === 'responses') {
           fetchAdminUsers(true);
         } else if (adminActiveTab === 'iois_monitor') {
           fetchIoisMonitorData();
@@ -472,6 +731,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const refreshConnectionStatus = async () => {
     const status = await api.checkServerConnection();
     setBackendStatus({ checked: true, ...status });
+    setAlertChannels({
+      telegramConfigured: Boolean(status.telegramConfigured),
+      webhookConfigured: Boolean(status.webhookConfigured),
+    });
   };
 
   // Download full platform JSON backup
@@ -481,6 +744,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       platform: 'EmoneyO',
       sourceHost: typeof window !== 'undefined' ? window.location.origin : '',
       users,
+      formResponses,
       settings: settingsForm,
       messages: allMessages,
       directMessages: ioisMonitorData?.dmConversations?.flatMap((c) => c.messages) || [],
@@ -494,7 +758,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     a.download = `emoneyo-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    setBackupMsg(`✅ ${users.length} यूज़र्स व ${auditLogs.length} ऑडिट लॉग्स का JSON बैकअप डाउनलोड हो गया!`);
+    setBackupMsg(
+      `✅ ${users.length} यूज़र्स, ${formResponses.length} रिस्पॉन्स व ${auditLogs.length} ऑडिट लॉग्स का JSON बैकअप डाउनलोड हो गया!`
+    );
   };
 
   const handleOpenCopySyncCode = async () => {
@@ -504,6 +770,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       platform: 'EmoneyO',
       sourceHost: typeof window !== 'undefined' ? window.location.origin : '',
       users,
+      formResponses: formResponses.map((r) => ({ ...r, paymentScreenshot: undefined })),
       settings: settingsForm,
       messages: allMessages,
       auditLogs,
@@ -556,6 +823,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         : [];
       const mergeRes = await api.cloudMerge({
         users: importedUsers,
+        formResponses: Array.isArray(parsed?.formResponses) ? parsed.formResponses : undefined,
         messages: Array.isArray(parsed?.messages) ? parsed.messages : undefined,
         directMessages: Array.isArray(parsed?.directMessages) ? parsed.directMessages : undefined,
         contactInquiries: Array.isArray(parsed?.contactInquiries) ? parsed.contactInquiries : undefined,
@@ -564,6 +832,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       });
       if (mergeRes.users) setUsers(mergeRes.users);
       await fetchAdminUsers(true);
+      await fetchAdminResponses(true, false);
       await fetchAuditLogsData(true);
       setSyncModalMode(null);
       setSyncCodeText('');
@@ -594,6 +863,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           : [];
         const mergeRes = await api.cloudMerge({
           users: importedUsers,
+          formResponses: Array.isArray(parsed?.formResponses) ? parsed.formResponses : undefined,
           messages: Array.isArray(parsed?.messages) ? parsed.messages : undefined,
           directMessages: Array.isArray(parsed?.directMessages) ? parsed.directMessages : undefined,
           contactInquiries: Array.isArray(parsed?.contactInquiries) ? parsed.contactInquiries : undefined,
@@ -601,6 +871,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           settings: parsed?.settings || null,
         });
         if (mergeRes.users) setUsers(mergeRes.users);
+        await fetchAdminResponses(true, false);
         await fetchAuditLogsData(true);
         setBackupMsg(
           `✅ बैकअप रीस्टोर सफल! नए जोड़े गए: ${mergeRes.addedUsers || 0}, कुल यूज़र्स: ${mergeRes.totalUsers || users.length}`
@@ -615,34 +886,79 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     reader.readAsText(file);
   };
 
+  const completeAdminUnlock = async () => {
+    setIsAuthenticated(true);
+    setAdminPasswordInput('');
+    setNeedsOfflineSetup(false);
+    setOfflinePasscodeInput('');
+    setOfflineSetupNotice('');
+    // First auto-merge any locally cached registrations non-destructively
+    const localCached = api.getCachedLocalUsers();
+    if (localCached.length > 0) {
+      await api.cloudMerge({ users: localCached }).catch(() => {});
+    }
+    await fetchAdminUsers();
+    await fetchAdminResponses(false, false);
+    await fetchAllMessages();
+    await fetchAuditLogsData();
+    await refreshConnectionStatus();
+  };
+
   // Handle Admin Password Verification
   const handleAdminLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError('');
+    setOfflineSetupNotice('');
     setIsVerifyingPassword(true);
 
     try {
       const data = await api.adminLogin(adminPasswordInput);
       if (data.success) {
-        setIsAuthenticated(true);
-        setAdminPasswordInput('');
-        // First auto-merge any locally cached registrations non-destructively
-        const localCached = api.getCachedLocalUsers();
-        if (localCached.length > 0) {
-          await api.cloudMerge({ users: localCached }).catch(() => {});
-        }
-        await fetchAdminUsers();
-        await fetchAllMessages();
-        await fetchAuditLogsData();
-        await refreshConnectionStatus();
+        await completeAdminUnlock();
       } else {
-        // Strict security: Never expose password in error!
-        setLoginError('गलत पासवर्ड! कृपया सही एडमिन सुरक्षा पासवर्ड दर्ज करें।');
+        setNeedsOfflineSetup(Boolean(data.needsOfflineSetup));
+        // Strict security: Never expose password in error; show server/rate-limit message verbatim
+        setLoginError(data.message || 'गलत पासवर्ड! कृपया सही एडमिन सुरक्षा पासवर्ड दर्ज करें।');
       }
-    } catch (err) {
+    } catch {
       setLoginError('सर्वर से संपर्क करने में समस्या आई।');
     } finally {
       setIsVerifyingPassword(false);
+    }
+  };
+
+  const handleSaveOfflineServerUrl = async () => {
+    setOfflineSetupNotice('');
+    setLoginError('');
+    const saved = setRemoteApiBaseUrl(offlineServerUrlInput);
+    setOfflineServerUrlInput(saved);
+    setRemoteApiUrlInput(saved);
+    const status = await api.checkServerConnection();
+    if (status.connected) {
+      setNeedsOfflineSetup(false);
+      setOfflineSetupNotice('लाइव सर्वर जुड़ गया! अब ऊपर अपना एडमिन पासवर्ड दर्ज करके लॉगिन करें।');
+    } else {
+      setOfflineSetupNotice(
+        saved
+          ? 'URL सेव हुआ, लेकिन अभी सर्वर से जवाब नहीं मिला। कृपया Render URL जांचें या नीचे ऑफ़लाइन पासकोड सेट करें।'
+          : 'कृपया सही https:// बैकएंड सर्वर URL दर्ज करें।'
+      );
+    }
+  };
+
+  const handleCreateOfflinePasscode = async () => {
+    setOfflineSetupNotice('');
+    setLoginError('');
+    const res = await api.setLocalAdminPasscode(offlinePasscodeInput);
+    if (!res.success) {
+      setLoginError(res.message || 'पासकोड कम से कम 6 अक्षरों का होना चाहिए।');
+      return;
+    }
+    const loginRes = await api.adminLogin(offlinePasscodeInput);
+    if (loginRes.success) {
+      await completeAdminUnlock();
+    } else {
+      setLoginError(loginRes.message || 'ऑफ़लाइन पासकोड सेट करने में समस्या आई।');
     }
   };
 
@@ -662,6 +978,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
 
       const data = await api.getAdminUsers();
+      if (data?.unauthorized) {
+        setIsAuthenticated(false);
+        setLoginError('एडमिन सेशन समाप्त हो गया है। कृपया पुनः लॉगिन करें।');
+        return;
+      }
       const currentUsers: User[] = data.success && data.users ? data.users : [];
       if (currentUsers.length > 0) {
         setUsers(currentUsers);
@@ -688,12 +1009,36 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         setUsers((prev) =>
           prev.map((u) => (u.memberId.toUpperCase() === memberId.toUpperCase() ? data.user : u))
         );
+        setFormResponses((prev) => {
+          const next = prev.map((r) =>
+            r.memberId.toUpperCase() === memberId.toUpperCase()
+              ? {
+                  ...r,
+                  verificationStatus: data.user.verificationStatus,
+                  rejectionReason:
+                    data.user.verificationStatus === 'rejected'
+                      ? data.user.rejectionReason
+                      : undefined,
+                  seenByAdmin: true,
+                  seenAt: r.seenAt || new Date().toISOString(),
+                }
+              : r
+          );
+          setUnreadResponsesCount(next.filter((r) => !r.seenByAdmin).length);
+          return next;
+        });
         if (selectedUserAudit && selectedUserAudit.user.memberId.toUpperCase() === memberId.toUpperCase()) {
           setSelectedUserAudit((prev) => (prev ? { ...prev, user: data.user } : null));
         }
         fetchAuditLogsData(true);
         setRejectingUser(null);
         setRejectReason('');
+        showAdminToast(
+          'success',
+          action === 'approve'
+            ? `${data.user.name} (${data.user.memberId}) को सत्यापित (Approve) कर दिया गया।`
+            : `${data.user.name} (${data.user.memberId}) को अस्वीकृत (Reject) किया गया।`
+        );
       } else {
         showAdminToast('error', data?.message || 'स्टेटस अपडेट करने में समस्या आई।');
       }
@@ -945,33 +1290,145 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 {isVerifyingPassword ? 'जांच की जा रही है...' : 'एडमिन लॉगिन करें'}
               </button>
             </form>
+
+            {offlineSetupNotice && (
+              <div className="mt-4 p-3 bg-blue-50 border border-blue-200 rounded-xl text-blue-800 text-xs font-semibold text-left">
+                {offlineSetupNotice}
+              </div>
+            )}
+
+            {needsOfflineSetup && (
+              <div className="mt-5 pt-5 border-t border-slate-200 space-y-4 text-left">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wide mb-1">
+                    विकल्प 1: लाइव बैकएंड सर्वर URL जोड़ें (Render)
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="url"
+                      placeholder="https://your-api.onrender.com"
+                      value={offlineServerUrlInput}
+                      onChange={(e) => setOfflineServerUrlInput(e.target.value)}
+                      className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-slate-300 text-xs font-mono focus:ring-2 focus:ring-blue-600 focus:outline-hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleSaveOfflineServerUrl}
+                      className="px-3 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-lg whitespace-nowrap shrink-0"
+                    >
+                      सेव व जांचें
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wide mb-1">
+                    विकल्प 2: इस डिवाइस के लिए नया ऑफ़लाइन पासकोड (6+ अक्षर)
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="password"
+                      minLength={6}
+                      placeholder="कम से कम 6 अक्षर"
+                      value={offlinePasscodeInput}
+                      onChange={(e) => setOfflinePasscodeInput(e.target.value)}
+                      className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-slate-300 text-xs font-semibold tracking-wider focus:ring-2 focus:ring-blue-600 focus:outline-hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleCreateOfflinePasscode}
+                      className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg whitespace-nowrap shrink-0"
+                    >
+                      सेट करें व खोलें
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    केवल इसी ब्राउज़र में SHA-256 हैश के रूप में सुरक्षित रहता है।
+                  </p>
+                </div>
+              </div>
+            )}
           </div>
         ) : (
           /* Authenticated Admin Dashboard */
           <div className="flex-1 flex flex-col overflow-hidden">
+            {/* Live Incoming Response Alert Banner */}
+            {liveAlertBanner && (
+              <div className="bg-blue-600 text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 shrink-0 border-b border-blue-700 animate-in fade-in duration-200">
+                <div className="flex items-center gap-2 text-xs min-w-0">
+                  <BellRing className="w-4 h-4 text-amber-300 shrink-0" />
+                  <span className="font-bold truncate tabular-nums">
+                    नया रिस्पॉन्स ({liveAlertBanner.submissionType}): {liveAlertBanner.name} ·{' '}
+                    <span className="font-mono">{liveAlertBanner.memberId}</span> · ₹
+                    {liveAlertBanner.planAmount}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAdminActiveTab('responses');
+                      setFocusResponseId(liveAlertBanner.responseId);
+                      setLiveAlertBanner(null);
+                    }}
+                    className="px-3 py-1 rounded-lg bg-white text-blue-700 hover:bg-blue-50 text-xs font-extrabold whitespace-nowrap shrink-0"
+                  >
+                    तुरंत देखें
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLiveAlertBanner(null)}
+                    className="p-1 rounded hover:bg-white/15 text-white shrink-0"
+                    title="बंद करें"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Admin Tabs */}
             <div className="bg-slate-100 border-b border-slate-200 px-4 py-2.5 flex items-center justify-between gap-2 overflow-x-auto shrink-0">
               <div className="flex items-center gap-2 shrink-0">
                 <button
+                  onClick={() => {
+                    setAdminActiveTab('responses');
+                    void fetchAdminResponses(true, false);
+                  }}
+                  className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-extrabold whitespace-nowrap shrink-0 tabular-nums transition-all ${
+                    adminActiveTab === 'responses'
+                      ? 'bg-blue-600 text-white shadow-xs'
+                      : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
+                  }`}
+                >
+                  <Inbox className="w-3.5 h-3.5" />
+                  <span>रिस्पॉन्स ({formResponses.length})</span>
+                  {unreadResponsesCount > 0 && (
+                    <span className="bg-rose-500 text-white text-[10px] px-1.5 py-0.5 rounded-full font-black leading-none">
+                      {unreadResponsesCount}
+                    </span>
+                  )}
+                </button>
+                <button
                   onClick={() => setAdminActiveTab('users')}
-                  className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition-all ${
+                  className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-extrabold whitespace-nowrap shrink-0 tabular-nums transition-all ${
                     adminActiveTab === 'users'
-                      ? 'bg-blue-600 text-white shadow-md'
-                      : 'bg-white text-slate-700 hover:bg-slate-200'
+                      ? 'bg-blue-600 text-white shadow-xs'
+                      : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
                   }`}
                 >
                   <Users className="w-3.5 h-3.5" />
-                  सदस्य सत्यापन ({users.length})
+                  <span>सदस्य सत्यापन ({users.length})</span>
                 </button>
                 <button
                   onClick={() => {
                     setAdminActiveTab('sheets');
                     fetchAdminUsers(true);
                   }}
-                  className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition-all ${
+                  className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-extrabold whitespace-nowrap shrink-0 tabular-nums transition-all ${
                     adminActiveTab === 'sheets'
-                      ? 'bg-emerald-600 text-white shadow-md'
-                      : 'bg-white text-slate-700 hover:bg-slate-200'
+                      ? 'bg-emerald-600 text-white shadow-xs'
+                      : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
                   }`}
                 >
                   <FileSpreadsheet className="w-3.5 h-3.5" />
@@ -982,10 +1439,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     setAdminActiveTab('audit_logs');
                     fetchAuditLogsData();
                   }}
-                  className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition-all ${
+                  className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-extrabold whitespace-nowrap shrink-0 tabular-nums transition-all ${
                     adminActiveTab === 'audit_logs'
-                      ? 'bg-amber-600 text-white shadow-md'
-                      : 'bg-white text-slate-700 hover:bg-slate-200'
+                      ? 'bg-amber-600 text-white shadow-xs'
+                      : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
                   }`}
                 >
                   <History className="w-3.5 h-3.5" />
@@ -993,27 +1450,27 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </button>
                 <button
                   onClick={() => setAdminActiveTab('settings')}
-                  className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition-all ${
+                  className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-extrabold whitespace-nowrap shrink-0 transition-all ${
                     adminActiveTab === 'settings'
-                      ? 'bg-blue-600 text-white shadow-md'
-                      : 'bg-white text-slate-700 hover:bg-slate-200'
+                      ? 'bg-blue-600 text-white shadow-xs'
+                      : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
                   }`}
                 >
                   <Settings className="w-3.5 h-3.5" />
-                  प्लेटफॉर्म CMS
+                  <span>प्लेटफॉर्म CMS</span>
                 </button>
                 <button
                   onClick={() => setAdminActiveTab('broadcast')}
-                  className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition-all ${
+                  className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-extrabold whitespace-nowrap shrink-0 transition-all ${
                     adminActiveTab === 'broadcast'
-                      ? 'bg-blue-600 text-white shadow-md'
-                      : 'bg-white text-slate-700 hover:bg-slate-200'
+                      ? 'bg-blue-600 text-white shadow-xs'
+                      : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
                   }`}
                 >
                   <MessageSquare className="w-3.5 h-3.5" />
                   <span>यूजर चैट</span>
                   {adminTotalUnread > 0 && (
-                    <span className="bg-rose-500 text-white text-[10px] px-1.5 py-0.5 rounded-full font-black shadow-xs">
+                    <span className="bg-rose-500 text-white text-[10px] px-1.5 py-0.5 rounded-full font-black leading-none">
                       {adminTotalUnread}
                     </span>
                   )}
@@ -1023,10 +1480,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     setAdminActiveTab('iois_monitor');
                     fetchIoisMonitorData();
                   }}
-                  className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition-all ${
+                  className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-extrabold whitespace-nowrap shrink-0 transition-all ${
                     adminActiveTab === 'iois_monitor'
-                      ? 'bg-indigo-600 text-white shadow-md'
-                      : 'bg-white text-slate-700 hover:bg-slate-200'
+                      ? 'bg-indigo-600 text-white shadow-xs'
+                      : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
                   }`}
                 >
                   <Shield className="w-3.5 h-3.5" />
@@ -1037,6 +1494,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <button
                 onClick={() => {
                   fetchAdminUsers();
+                  void fetchAdminResponses(false, false);
                   fetchAllMessages();
                   fetchAuditLogsData(true);
                   refreshConnectionStatus();
@@ -1143,6 +1601,59 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <p className="text-[11px] font-bold text-rose-300">{backupErr}</p>
               )}
             </div>
+
+            {/* TAB 0 (DEFAULT): GOOGLE-FORM-STYLE PERMANENT RESPONSES INBOX */}
+            {adminActiveTab === 'responses' && (
+              <div className="flex-1 overflow-y-auto p-4 bg-slate-50">
+                <AdminResponsesView
+                  responses={formResponses}
+                  users={users}
+                  unreadCount={unreadResponsesCount}
+                  isLoading={isLoadingResponses}
+                  serverStatus={backendStatus.checked ? backendStatus : null}
+                  alertChannels={alertChannels}
+                  wsConnected={adminWsConnected}
+                  soundEnabled={soundEnabled}
+                  onToggleSound={() => setSoundEnabled((v) => !v)}
+                  onRefresh={() => {
+                    void fetchAdminResponses(false, false);
+                    void fetchAdminUsers(true);
+                    void refreshConnectionStatus();
+                  }}
+                  onMarkSeen={(id) => void handleMarkResponseSeen(id)}
+                  onMarkAllSeen={() => void handleMarkAllResponsesSeen()}
+                  onSendTestAlert={handleSendTestAlert}
+                  isSendingTestAlert={isSendingTestAlert}
+                  testAlertFeedback={testAlertFeedback}
+                  onApproveMember={(memberId) => void handleVerifyUser(memberId, 'approve')}
+                  onRejectMember={(member) => {
+                    const full = users.find(
+                      (u) => u.memberId.toUpperCase() === member.memberId.toUpperCase()
+                    );
+                    setRejectingUser(
+                      full ||
+                        ({
+                          memberId: member.memberId,
+                          name: member.name,
+                        } as User)
+                    );
+                  }}
+                  onOpen360Audit={(memberId) => void handleOpen360Audit(memberId)}
+                  onPreviewScreenshot={(src) => setViewScreenshotUrl(src)}
+                  onSaveRemoteApiUrl={handleSaveRemoteApiFromResponses}
+                  onOpenSyncCodeModal={() => {
+                    setBackupErr('');
+                    setSyncCodeText('');
+                    setSyncModalMode('import');
+                  }}
+                  onCopyAllSyncCode={() => void handleOpenCopySyncCode()}
+                  onExportJsonBackup={handleDownloadJsonBackup}
+                  onTriggerJsonRestore={() => backupJsonInputRef.current?.click()}
+                  focusResponseId={focusResponseId}
+                  onClearFocusResponse={() => setFocusResponseId(null)}
+                />
+              </div>
+            )}
 
             {/* TAB 1: USERS LIST & VERIFICATION */}
             {adminActiveTab === 'users' && (

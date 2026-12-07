@@ -8,7 +8,7 @@ interface EmoLogoProps {
 
 // Canonical logo path using the user's uploaded sacred gold & rainbow EmoneyO emblem
 const LOGO_SRC = './emoneyo-logo.png';
-const FALLBACK_SRC = './assets/aistudio/image_ab765c08.png';
+const FALLBACK_SRC = './favicon.png';
 
 export const EmoLogo: React.FC<EmoLogoProps> = ({
   variant = 'navbar',

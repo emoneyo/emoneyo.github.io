@@ -12,6 +12,7 @@ import {
   AuditLogEntry,
   IncompleteRegistrationRecord,
   AvatarFrameType,
+  FormResponseRecord,
 } from '../types';
 
 // Default EmoneyO Settings
@@ -190,6 +191,9 @@ const STORAGE_KEYS = {
   SECURE_REG_DRAFT: 'emo_secure_reg_draft_v1',
   SECURE_DRAFT_ID: 'emo_secure_draft_id_v1',
   REMOTE_API_URL: 'emo_remote_api_url_v1',
+  RESPONSES: 'emo_db_responses_v1',
+  ADMIN_TOKEN: 'emo_admin_session_token_v1',
+  LOCAL_ADMIN_HASH: 'emo_local_admin_hash_v1',
 };
 
 export interface SecureRegistrationDraft {
@@ -277,7 +281,9 @@ export function isValidTenDigitPhone(raw: string): boolean {
 
 const SYNC_CHANNEL_NAME = 'emo_platform_sync_v1';
 
-export function notifyCrossTabSync(reason: 'users' | 'settings' | 'audit' | 'messages' = 'users') {
+export function notifyCrossTabSync(
+  reason: 'users' | 'settings' | 'audit' | 'messages' | 'responses' = 'users'
+) {
   try {
     if (typeof BroadcastChannel !== 'undefined') {
       const ch = new BroadcastChannel(SYNC_CHANNEL_NAME);
@@ -307,9 +313,10 @@ export function subscribeCrossTabSync(onSync: (reason?: string) => void): () => 
       e.key === STORAGE_KEYS.SETTINGS ||
       e.key === STORAGE_KEYS.AUDIT_LOGS ||
       e.key === STORAGE_KEYS.MESSAGES ||
-      e.key === STORAGE_KEYS.INCOMPLETE_REGS
+      e.key === STORAGE_KEYS.INCOMPLETE_REGS ||
+      e.key === STORAGE_KEYS.RESPONSES
     ) {
-      onSync('storage');
+      onSync(e.key === STORAGE_KEYS.RESPONSES ? 'responses' : 'storage');
     }
   };
   if (typeof window !== 'undefined') {
@@ -325,6 +332,185 @@ export function subscribeCrossTabSync(onSync: (reason?: string) => void): () => 
       window.removeEventListener('storage', onStorage);
     }
   };
+}
+
+function generateLocalResponseId(existing: FormResponseRecord[]): string {
+  const now = new Date();
+  const ymd = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(
+    now.getDate()
+  ).padStart(2, '0')}`;
+  const prefix = `RES-${ymd}-`;
+  let maxSeq = 0;
+  for (const r of existing) {
+    if (r.responseId?.startsWith(prefix)) {
+      const n = parseInt(r.responseId.slice(prefix.length), 10);
+      if (!Number.isNaN(n) && n > maxSeq) maxSeq = n;
+    }
+  }
+  return `${prefix}${String(maxSeq + 1).padStart(4, '0')}`;
+}
+
+function getLocalResponses(): FormResponseRecord[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.RESPONSES);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalResponses(list: FormResponseRecord[], notify = true): void {
+  const dedupMap = new Map<string, FormResponseRecord>();
+  for (const r of list) {
+    if (!r?.responseId) continue;
+    const prev = dedupMap.get(r.responseId);
+    if (!prev) {
+      dedupMap.set(r.responseId, r);
+    } else {
+      dedupMap.set(r.responseId, {
+        ...prev,
+        ...r,
+        seenByAdmin: Boolean(prev.seenByAdmin || r.seenByAdmin),
+        seenAt: r.seenAt || prev.seenAt,
+        paymentScreenshot: r.paymentScreenshot || prev.paymentScreenshot,
+        hasScreenshot: Boolean(r.hasScreenshot || prev.hasScreenshot || r.paymentScreenshot || prev.paymentScreenshot),
+      });
+    }
+  }
+  const sorted = Array.from(dedupMap.values()).sort(
+    (a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime()
+  );
+  try {
+    localStorage.setItem(STORAGE_KEYS.RESPONSES, JSON.stringify(sorted));
+  } catch {
+    // Strip heavy base64 screenshots from responses cache on quota pressure (users store keeps them)
+    try {
+      const compact = sorted.map((r) => ({
+        ...r,
+        hasScreenshot: Boolean(r.hasScreenshot || r.paymentScreenshot),
+        paymentScreenshot: undefined,
+      }));
+      localStorage.setItem(STORAGE_KEYS.RESPONSES, JSON.stringify(compact));
+    } catch {
+      // ignore
+    }
+  }
+  if (notify) notifyCrossTabSync('responses');
+}
+
+function upsertLocalResponse(record: FormResponseRecord): FormResponseRecord {
+  const list = getLocalResponses();
+  const idx = list.findIndex((r) => r.responseId === record.responseId);
+  if (idx >= 0) {
+    list[idx] = {
+      ...list[idx],
+      ...record,
+      seenByAdmin: Boolean(list[idx].seenByAdmin || record.seenByAdmin),
+      seenAt: record.seenAt || list[idx].seenAt,
+      paymentScreenshot: record.paymentScreenshot || list[idx].paymentScreenshot,
+      hasScreenshot: Boolean(
+        record.hasScreenshot || list[idx].hasScreenshot || record.paymentScreenshot || list[idx].paymentScreenshot
+      ),
+    };
+  } else {
+    list.unshift(record);
+  }
+  saveLocalResponses(list, true);
+  return record;
+}
+
+function buildLocalResponsesFromUsers(): FormResponseRecord[] {
+  const users = getLocalUsers();
+  const existing = getLocalResponses();
+  const byMember = new Set(existing.map((r) => r.memberId.toUpperCase()));
+  const merged = [...existing];
+  let added = false;
+
+  for (const u of users) {
+    const upper = String(u.memberId || '').toUpperCase();
+    if (!upper || upper === 'EMO10ADMIN01') continue;
+    if (!byMember.has(upper)) {
+      const responseId = u.responseId || generateLocalResponseId(merged);
+      merged.push({
+        responseId,
+        memberId: u.memberId,
+        submissionType: u.registeredBySponsor ? 'sponsor_join' : 'registration',
+        submittedAt: u.registrationDate || new Date().toISOString(),
+        name: u.name,
+        username: u.username,
+        email: u.email,
+        phone: u.phone,
+        sponsorId: u.sponsorId,
+        sponsorName: u.sponsorName,
+        planId: u.planId,
+        planName: u.planName,
+        planAmount: u.planAmount,
+        paymentAddress: u.paymentAddress,
+        accountHolderType: u.accountHolderType || 'self',
+        utrNumber: u.utrNumber,
+        hasScreenshot: Boolean(u.paymentScreenshot),
+        paymentScreenshot: u.paymentScreenshot,
+        verificationStatus: u.verificationStatus,
+        rejectionReason: u.rejectionReason,
+        deviceSummary: u.activeDevices?.[0]
+          ? `${u.activeDevices[0].browser || 'Browser'} · ${u.activeDevices[0].os || 'OS'}`
+          : undefined,
+        sourceHost: typeof window !== 'undefined' ? window.location.origin : undefined,
+        seenByAdmin: u.verificationStatus !== 'pending',
+      });
+      byMember.add(upper);
+      added = true;
+    }
+  }
+
+  if (added) {
+    saveLocalResponses(merged, false);
+  }
+
+  const userMap = new Map(users.map((u) => [u.memberId.toUpperCase(), u]));
+  return merged
+    .map((r) => {
+      const liveUser = userMap.get(r.memberId.toUpperCase());
+      return {
+        ...r,
+        verificationStatus: liveUser?.verificationStatus || r.verificationStatus,
+        rejectionReason:
+          liveUser?.verificationStatus === 'rejected'
+            ? liveUser.rejectionReason || r.rejectionReason
+            : r.verificationStatus === 'rejected'
+            ? r.rejectionReason
+            : undefined,
+        paymentScreenshot: r.paymentScreenshot || liveUser?.paymentScreenshot || undefined,
+        hasScreenshot: Boolean(r.paymentScreenshot || liveUser?.paymentScreenshot || r.hasScreenshot),
+        utrNumber: r.utrNumber || liveUser?.utrNumber || undefined,
+      };
+    })
+    .sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());
+}
+
+function syncVerificationToLocalResponses(
+  memberId: string,
+  action: 'approve' | 'reject',
+  reason?: string
+): void {
+  const upper = memberId.trim().toUpperCase();
+  const list = getLocalResponses();
+  const nowIso = new Date().toISOString();
+  let changed = false;
+  for (const r of list) {
+    if (r.memberId.toUpperCase() === upper) {
+      r.verificationStatus = action === 'approve' ? 'approved' : 'rejected';
+      r.rejectionReason = action === 'reject' ? reason || 'पेमेंट सत्यापन में विसंगति।' : undefined;
+      r.seenByAdmin = true;
+      r.seenAt = r.seenAt || nowIso;
+      changed = true;
+    }
+  }
+  if (changed) {
+    saveLocalResponses(list, true);
+  }
 }
 
 function getLocalAuditLogs(): AuditLogEntry[] {
@@ -736,6 +922,18 @@ export function buildReferralLink(memberId: string): string {
   return url.toString();
 }
 
+export function buildGitHubSyncLink(apiBase?: string): string {
+  const candidate = sanitizeBaseUrl(
+    apiBase ||
+      getRemoteApiBaseUrl() ||
+      (typeof window !== 'undefined' && !isStaticHost ? window.location.origin : '')
+  );
+  if (!candidate) return 'https://emoneyo.github.io/';
+  const url = new URL('https://emoneyo.github.io/');
+  url.searchParams.set('api', candidate);
+  return url.toString();
+}
+
 export function encodeSingleUserSyncCode(user: User): string {
   const cachedMatch = getLocalUsers().find(
     (u) => u.memberId.toUpperCase() === user.memberId.trim().toUpperCase()
@@ -780,10 +978,47 @@ export function resolveWebSocketUrl(): string | null {
   return `${wsProtocol}//${window.location.host}/ws`;
 }
 
-// Safe fetch: routes through configured central backend URL if set, parses JSON directly, throws on 404 HTML
+async function sha256Hex(input: string): Promise<string> {
+  const bytes = new TextEncoder().encode(input);
+  if (typeof crypto !== 'undefined' && crypto.subtle) {
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  }
+  // Fallback deterministic digest only when SubtleCrypto is unavailable (non-HTTPS localhost)
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < bytes.length; i++) {
+    h1 ^= bytes[i];
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= bytes[i] + ((h2 << 6) + (h2 >> 2));
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+// Safe fetch: routes through configured central backend URL if set, auto-attaches admin Bearer token
 async function safeFetch(url: string, options?: RequestInit): Promise<any> {
-  const res = await fetch(resolveApiUrl(url), options);
+  const headers = new Headers(options?.headers || undefined);
+  if (url.startsWith('/api/admin/') && url !== '/api/admin/login' && !headers.has('Authorization')) {
+    try {
+      const token = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(STORAGE_KEYS.ADMIN_TOKEN) || '' : '';
+      if (token) {
+        headers.set('Authorization', `Bearer ${token}`);
+      }
+    } catch {
+      // ignore storage restrictions
+    }
+  }
+  const res = await fetch(resolveApiUrl(url), { ...options, headers });
   const contentType = res.headers.get('content-type') || '';
+  if (res.status === 401 && url.startsWith('/api/admin/') && url !== '/api/admin/login') {
+    try {
+      sessionStorage.removeItem(STORAGE_KEYS.ADMIN_TOKEN);
+    } catch {
+      // ignore
+    }
+  }
   if (contentType.includes('application/json')) {
     return await res.json();
   }
@@ -890,10 +1125,18 @@ export const api = {
     return { phoneExists, emailExists, hasServer: false };
   },
 
-  // 3. Register User (Express + LocalStorage + Pending Sync Snapshot + Google Sheet upsert)
+  // 3. Register User (Express + LocalStorage + Pending Sync Snapshot + Permanent Form Response)
   async register(
     payload: any
-  ): Promise<{ success: boolean; sessionId?: string; user?: User; fromLocalFallback?: boolean; message?: string }> {
+  ): Promise<{
+    success: boolean;
+    sessionId?: string;
+    user?: User;
+    responseId?: string;
+    deliveryStatus?: 'server_synced' | 'local_queued';
+    fromLocalFallback?: boolean;
+    message?: string;
+  }> {
     const cleanPhone = normalizePhone(payload.phone || '');
     const cleanEmail = String(payload.email || '').trim().toLowerCase();
 
@@ -905,6 +1148,7 @@ export const api = {
       ...payload,
       phone: cleanPhone,
       email: cleanEmail,
+      sourceHost: typeof window !== 'undefined' ? window.location.origin : undefined,
     };
 
     const tempId = `pending-reg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -928,23 +1172,58 @@ export const api = {
       }
       if (data?.success && data.user) {
         removeIncompleteReg(tempId);
-        upsertLocalUser(data.user, {
+        const respId: string =
+          data.responseId || data.user.responseId || generateLocalResponseId(getLocalResponses());
+        const enrichedUser: User = { ...data.user, responseId: respId };
+        upsertLocalUser(enrichedUser, {
           password: normalizedPayload.password,
           securityAnswer: normalizedPayload.securityAnswer,
           paymentScreenshot: normalizedPayload.paymentScreenshot,
         });
+        const dev = normalizedPayload.deviceInfo;
+        upsertLocalResponse({
+          responseId: respId,
+          memberId: enrichedUser.memberId,
+          submissionType: 'registration',
+          submittedAt: enrichedUser.registrationDate || new Date().toISOString(),
+          name: enrichedUser.name,
+          username: enrichedUser.username,
+          email: enrichedUser.email,
+          phone: enrichedUser.phone,
+          sponsorId: enrichedUser.sponsorId,
+          sponsorName: enrichedUser.sponsorName,
+          planId: enrichedUser.planId,
+          planName: enrichedUser.planName,
+          planAmount: enrichedUser.planAmount,
+          paymentAddress: enrichedUser.paymentAddress,
+          accountHolderType: enrichedUser.accountHolderType || 'self',
+          utrNumber: enrichedUser.utrNumber,
+          hasScreenshot: Boolean(normalizedPayload.paymentScreenshot || enrichedUser.paymentScreenshot),
+          paymentScreenshot: normalizedPayload.paymentScreenshot || enrichedUser.paymentScreenshot,
+          verificationStatus: enrichedUser.verificationStatus,
+          deviceSummary: dev
+            ? `${dev.deviceName || dev.deviceType || 'Device'} · ${dev.browser || 'Browser'} (${dev.os || 'OS'})`
+            : undefined,
+          sourceHost: typeof window !== 'undefined' ? window.location.origin : undefined,
+          seenByAdmin: false,
+        });
         await this.recordAuditLog({
           eventType: 'registration',
           status: 'success',
-          memberId: data.user.memberId,
-          memberName: data.user.name,
-          email: data.user.email,
-          phone: data.user.phone,
-          reason: 'रजिस्ट्रेशन सर्वर व लोकल वॉल्ट में सुरक्षित सेव',
+          memberId: enrichedUser.memberId,
+          memberName: enrichedUser.name,
+          email: enrichedUser.email,
+          phone: enrichedUser.phone,
+          reason: `रजिस्ट्रेशन सर्वर व लोकल वॉल्ट में सुरक्षित सेव (${respId})`,
           deviceInfo: normalizedPayload.deviceInfo,
           source: 'server',
         });
-        return data;
+        return {
+          ...data,
+          user: enrichedUser,
+          responseId: respId,
+          deliveryStatus: 'server_synced',
+        };
       }
 
       // If server rejected due to duplicate phone/email, remove incomplete snapshot (no fake duplicate retry)
@@ -1043,12 +1322,42 @@ export const api = {
         },
       };
 
+      const localRespId = generateLocalResponseId(getLocalResponses());
+      newUser.responseId = localRespId;
       (newUser as any).password = payload.password;
       (newUser as any).securityAnswer = (payload.securityAnswer || '').trim().toLowerCase();
 
       users.push(newUser);
       saveLocalUsers(users, newUser.memberId);
       localStorage.setItem('emo_active_session_id', sessionId);
+
+      const dev = payload.deviceInfo;
+      upsertLocalResponse({
+        responseId: localRespId,
+        memberId: newUser.memberId,
+        submissionType: 'registration',
+        submittedAt: newUser.registrationDate,
+        name: newUser.name,
+        username: newUser.username,
+        email: newUser.email,
+        phone: newUser.phone,
+        sponsorId: newUser.sponsorId,
+        sponsorName: newUser.sponsorName,
+        planId: newUser.planId,
+        planName: newUser.planName,
+        planAmount: newUser.planAmount,
+        paymentAddress: newUser.paymentAddress,
+        accountHolderType: newUser.accountHolderType || 'self',
+        utrNumber: newUser.utrNumber,
+        hasScreenshot: Boolean(newUser.paymentScreenshot),
+        paymentScreenshot: newUser.paymentScreenshot,
+        verificationStatus: 'pending',
+        deviceSummary: dev
+          ? `${dev.deviceName || dev.deviceType || 'Device'} · ${dev.browser || 'Browser'} (${dev.os || 'OS'})`
+          : undefined,
+        sourceHost: typeof window !== 'undefined' ? window.location.origin : undefined,
+        seenByAdmin: false,
+      });
 
       // Keep tracked in INCOMPLETE_REGS as 'local_only' so restore() prompts user to retry server sync!
       addIncompleteReg({
@@ -1065,7 +1374,7 @@ export const api = {
         id: `msg-${Date.now()}`,
         memberId: newUser.memberId,
         sender: 'admin',
-        text: `नमस्ते ${newUser.name}! EmoneyO (EARN MONEY ONLINE) में आपका स्वागत है। आपका मेंबर आईडी है: ${newUser.memberId}। आपका पेमेंट स्क्रीनशॉट एडमिन वेरिफिकेशन के लिए सबमिट हो गया है।`,
+        text: `नमस्ते ${newUser.name}! EmoneyO (EARN MONEY ONLINE) में आपका स्वागत है। आपका मेंबर आईडी है: ${newUser.memberId} (रिस्पॉन्स ID: ${localRespId})। आपका पेमेंट स्क्रीनशॉट एडमिन वेरिफिकेशन के लिए सबमिट हो गया है।`,
         timestamp: new Date().toISOString(),
         read: false,
       });
@@ -1078,7 +1387,7 @@ export const api = {
         memberName: newUser.name,
         email: newUser.email,
         phone: newUser.phone,
-        reason: 'सर्वर सिंक विफल — लोकल कैश में सुरक्षित (Retry Sync आवश्यक)',
+        reason: `सर्वर सिंक विफल — लोकल कैश में सुरक्षित (${localRespId})`,
         deviceInfo: payload.deviceInfo,
         source: 'local_fallback',
       });
@@ -1088,6 +1397,8 @@ export const api = {
         message: 'रजिस्ट्रेशन लोकल स्टोरेज में सुरक्षित है — सर्वर सिंक रीट्राई के लिए तैयार।',
         sessionId,
         user: newUser,
+        responseId: localRespId,
+        deliveryStatus: 'local_queued',
         fromLocalFallback: true,
       };
     }
@@ -1107,7 +1418,13 @@ export const api = {
     securityQuestion?: string;
     securityAnswer?: string;
     avatarFrame?: string;
-  }): Promise<{ success: boolean; member?: any; message?: string }> {
+  }): Promise<{
+    success: boolean;
+    member?: any;
+    responseId?: string;
+    deliveryStatus?: 'server_synced' | 'local_queued';
+    message?: string;
+  }> {
     const cleanPhone = normalizePhone(payload.phone);
     const cleanEmail = payload.email.trim().toLowerCase();
     if (!isValidTenDigitPhone(cleanPhone)) {
@@ -1122,8 +1439,11 @@ export const api = {
         body: JSON.stringify(normalizedPayload),
       });
       if (res?.success && res.member) {
+        const respId: string =
+          res.responseId || res.member.responseId || generateLocalResponseId(getLocalResponses());
         const fullMemberObj = {
           ...res.member,
+          responseId: respId,
           email: cleanEmail,
           phone: cleanPhone,
           planId: payload.planId,
@@ -1140,6 +1460,28 @@ export const api = {
           securityAnswer: payload.securityAnswer,
           paymentScreenshot: payload.paymentScreenshot,
         });
+        upsertLocalResponse({
+          responseId: respId,
+          memberId: fullMemberObj.memberId,
+          submissionType: 'sponsor_join',
+          submittedAt: fullMemberObj.registrationDate,
+          name: fullMemberObj.name,
+          username: fullMemberObj.username,
+          email: cleanEmail,
+          phone: cleanPhone,
+          sponsorId: payload.sponsorMemberId.trim().toUpperCase(),
+          sponsorName: fullMemberObj.sponsorName || 'EmoneyO Sponsor',
+          planId: payload.planId,
+          planName: fullMemberObj.planName || payload.planId,
+          planAmount: fullMemberObj.planAmount || 0,
+          paymentAddress: payload.paymentAddress.trim(),
+          accountHolderType: payload.accountHolderType || 'self',
+          hasScreenshot: Boolean(payload.paymentScreenshot),
+          paymentScreenshot: payload.paymentScreenshot,
+          verificationStatus: 'pending',
+          sourceHost: typeof window !== 'undefined' ? window.location.origin : undefined,
+          seenByAdmin: false,
+        });
         await this.recordAuditLog({
           eventType: 'sponsor_join',
           status: 'success',
@@ -1147,9 +1489,10 @@ export const api = {
           memberName: fullMemberObj.name,
           email: fullMemberObj.email,
           phone: fullMemberObj.phone,
-          reason: `स्पॉन्सर ${payload.sponsorMemberId} द्वारा जोड़ा गया`,
+          reason: `स्पॉन्सर ${payload.sponsorMemberId} द्वारा जोड़ा गया (${respId})`,
           source: 'server',
         });
+        return { ...res, member: fullMemberObj, responseId: respId, deliveryStatus: 'server_synced' };
       }
       return res;
     } catch {
@@ -1205,10 +1548,34 @@ export const api = {
           date: nowIso,
         },
       };
+      const localRespId = generateLocalResponseId(getLocalResponses());
+      newUser.responseId = localRespId;
       (newUser as any).password = payload.password;
       (newUser as any).securityAnswer = (payload.securityAnswer || 'delhi').trim().toLowerCase();
       users.push(newUser);
       saveLocalUsers(users);
+      upsertLocalResponse({
+        responseId: localRespId,
+        memberId: newUser.memberId,
+        submissionType: 'sponsor_join',
+        submittedAt: nowIso,
+        name: newUser.name,
+        username: newUser.username,
+        email: cleanEmail,
+        phone: cleanPhone,
+        sponsorId: newUser.sponsorId,
+        sponsorName: newUser.sponsorName,
+        planId: newUser.planId,
+        planName: newUser.planName,
+        planAmount: newUser.planAmount,
+        paymentAddress: newUser.paymentAddress,
+        accountHolderType: newUser.accountHolderType || 'self',
+        hasScreenshot: Boolean(payload.paymentScreenshot),
+        paymentScreenshot: payload.paymentScreenshot,
+        verificationStatus: 'pending',
+        sourceHost: typeof window !== 'undefined' ? window.location.origin : undefined,
+        seenByAdmin: false,
+      });
       addIncompleteReg({
         tempId: `pending-sponsor-${memberId}`,
         createdAt: nowIso,
@@ -1224,10 +1591,16 @@ export const api = {
         memberName: newUser.name,
         email: cleanEmail,
         phone: cleanPhone,
-        reason: `स्पॉन्सर ${payload.sponsorMemberId} द्वारा लोकल में जोड़ा गया (Sync Pending)`,
+        reason: `स्पॉन्सर ${payload.sponsorMemberId} द्वारा लोकल में जोड़ा गया (${localRespId})`,
         source: 'local_fallback',
       });
-      return { success: true, member: newUser, message: 'नया मेंबर सफलतापूर्वक जोड़ा गया!' };
+      return {
+        success: true,
+        member: newUser,
+        responseId: localRespId,
+        deliveryStatus: 'local_queued',
+        message: 'नया मेंबर सफलतापूर्वक जोड़ा गया!',
+      };
     }
   },
 
@@ -1730,12 +2103,18 @@ export const api = {
     }
   },
 
-  // 7B. Submit Payment UTR & Proof Screenshot (Direct to Admin Pending Registrations)
+  // 7B. Submit Payment UTR & Proof Screenshot (Direct to Admin Pending Registrations + Permanent Form Response)
   async submitPaymentUtr(payload: {
     memberId: string;
     utrNumber: string;
     paymentScreenshot: string;
-  }): Promise<{ success: boolean; user?: User; message?: string }> {
+  }): Promise<{
+    success: boolean;
+    user?: User;
+    responseId?: string;
+    deliveryStatus?: 'server_synced' | 'local_queued';
+    message?: string;
+  }> {
     const cleanUtr = String(payload.utrNumber || '').trim().toUpperCase().replace(/\s+/g, '');
     try {
       const res = await safeFetch('/api/user/submit-payment-utr', {
@@ -1748,7 +2127,31 @@ export const api = {
         }),
       });
       if (res?.success && res.user) {
+        const respId: string = res.responseId || generateLocalResponseId(getLocalResponses());
         upsertLocalUser(res.user, { paymentScreenshot: payload.paymentScreenshot });
+        upsertLocalResponse({
+          responseId: respId,
+          memberId: res.user.memberId,
+          submissionType: 'payment_utr',
+          submittedAt: new Date().toISOString(),
+          name: res.user.name,
+          username: res.user.username,
+          email: res.user.email,
+          phone: res.user.phone,
+          sponsorId: res.user.sponsorId,
+          sponsorName: res.user.sponsorName,
+          planId: res.user.planId,
+          planName: res.user.planName,
+          planAmount: res.user.planAmount,
+          paymentAddress: res.user.paymentAddress,
+          accountHolderType: res.user.accountHolderType || 'self',
+          utrNumber: cleanUtr,
+          hasScreenshot: Boolean(payload.paymentScreenshot),
+          paymentScreenshot: payload.paymentScreenshot,
+          verificationStatus: res.user.verificationStatus,
+          sourceHost: typeof window !== 'undefined' ? window.location.origin : undefined,
+          seenByAdmin: false,
+        });
         await this.recordAuditLog({
           eventType: 'verification',
           status: 'pending',
@@ -1756,9 +2159,10 @@ export const api = {
           memberName: res.user.name,
           email: res.user.email,
           phone: res.user.phone,
-          reason: `Payment UTR (${cleanUtr}) और पेमेंट प्रूफ स्क्रीनशॉट एडमिन Pending में भेजा गया`,
+          reason: `Payment UTR (${cleanUtr}) और पेमेंट प्रूफ स्क्रीनशॉट एडमिन Pending में भेजा गया (${respId})`,
           source: 'server',
         });
+        return { ...res, responseId: respId, deliveryStatus: 'server_synced' };
       }
       return res;
     } catch {
@@ -1783,6 +2187,31 @@ export const api = {
       syncUserToIncompleteRegs(updated);
       saveLocalUsers(users, updated.memberId);
 
+      const localRespId = generateLocalResponseId(getLocalResponses());
+      upsertLocalResponse({
+        responseId: localRespId,
+        memberId: updated.memberId,
+        submissionType: 'payment_utr',
+        submittedAt: nowIso,
+        name: updated.name,
+        username: updated.username,
+        email: updated.email,
+        phone: updated.phone,
+        sponsorId: updated.sponsorId,
+        sponsorName: updated.sponsorName,
+        planId: updated.planId,
+        planName: updated.planName,
+        planAmount: updated.planAmount,
+        paymentAddress: updated.paymentAddress,
+        accountHolderType: updated.accountHolderType || 'self',
+        utrNumber: cleanUtr,
+        hasScreenshot: Boolean(payload.paymentScreenshot),
+        paymentScreenshot: payload.paymentScreenshot,
+        verificationStatus: updated.verificationStatus,
+        sourceHost: typeof window !== 'undefined' ? window.location.origin : undefined,
+        seenByAdmin: false,
+      });
+
       // Queue for server sync retry so admin definitely receives the UTR + proof
       addIncompleteReg({
         tempId: `pending-utr-${updated.memberId}-${Date.now()}`,
@@ -1796,6 +2225,8 @@ export const api = {
       return {
         success: true,
         user: updated,
+        responseId: localRespId,
+        deliveryStatus: 'local_queued',
         message: 'आपका पेमेंट UTR और स्क्रीनशॉट सुरक्षित कर लिया गया है और एडमिन वेरिफिकेशन हेतु सिंक के लिए कतारबद्ध है।',
       };
     }
@@ -2213,19 +2644,94 @@ export const api = {
   },
 
   // ==================== ADMIN ROUTES ====================
-  async adminLogin(password: string): Promise<{ success: boolean; token?: string; message?: string }> {
+  getAdminToken(): string {
     try {
-      return await safeFetch('/api/admin/login', {
+      return sessionStorage.getItem(STORAGE_KEYS.ADMIN_TOKEN) || '';
+    } catch {
+      return '';
+    }
+  },
+
+  clearAdminToken(): void {
+    try {
+      sessionStorage.removeItem(STORAGE_KEYS.ADMIN_TOKEN);
+    } catch {
+      // ignore
+    }
+  },
+
+  hasLocalAdminPasscode(): boolean {
+    try {
+      return Boolean(localStorage.getItem(STORAGE_KEYS.LOCAL_ADMIN_HASH));
+    } catch {
+      return false;
+    }
+  },
+
+  async setLocalAdminPasscode(passcode: string): Promise<{ success: boolean; message?: string }> {
+    const clean = passcode.trim();
+    if (clean.length < 6) {
+      return { success: false, message: 'ऑफ़लाइन एडमिन पासकोड कम से कम 6 अक्षरों का होना चाहिए।' };
+    }
+    const digest = await sha256Hex(`emo-local-v1:${clean}`);
+    try {
+      localStorage.setItem(STORAGE_KEYS.LOCAL_ADMIN_HASH, digest);
+    } catch {
+      return { success: false, message: 'ब्राउज़र स्टोरेज उपलब्ध नहीं है।' };
+    }
+    return { success: true };
+  },
+
+  async adminLogin(password: string): Promise<{
+    success: boolean;
+    token?: string;
+    offlineMode?: boolean;
+    needsOfflineSetup?: boolean;
+    message?: string;
+  }> {
+    try {
+      const res = await safeFetch('/api/admin/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ password }),
       });
-    } catch {
-      const settings = getLocalSettings();
-      if (password === 'EMOADMIN' || password === (settings as any).adminPassword) {
-        return { success: true, token: 'emo-admin-session-token' };
+      if (res?.success && res.token) {
+        try {
+          sessionStorage.setItem(STORAGE_KEYS.ADMIN_TOKEN, res.token);
+        } catch {
+          // ignore
+        }
       }
-      return { success: false, message: 'गलत पासवर्ड! कृपया सही एडमिन सुरक्षा पासवर्ड दर्ज करें।' };
+      return res;
+    } catch {
+      // Genuine offline / static host without backend: never hardcode default admin passwords in client JS
+      const clean = String(password || '').trim();
+      let storedHash = '';
+      try {
+        storedHash = localStorage.getItem(STORAGE_KEYS.LOCAL_ADMIN_HASH) || '';
+      } catch {
+        storedHash = '';
+      }
+      if (!storedHash) {
+        return {
+          success: false,
+          offlineMode: true,
+          needsOfflineSetup: true,
+          message:
+            'लाइव बैकएंड सर्वर कनेक्ट नहीं है। नीचे अपना लाइव सर्वर URL जोड़ें, या इस डिवाइस के लिए अपना नया ऑफ़लाइन पासकोड (6+ अक्षर) सेट करें।',
+        };
+      }
+      const inputHash = await sha256Hex(`emo-local-v1:${clean}`);
+      if (inputHash === storedHash) {
+        const offlineToken = `emo-local-${Date.now()}`;
+        try {
+          sessionStorage.setItem(STORAGE_KEYS.ADMIN_TOKEN, offlineToken);
+        } catch {
+          // ignore
+        }
+        return { success: true, token: offlineToken, offlineMode: true };
+      }
+      return { success: false, offlineMode: true, message: 'गलत ऑफ़लाइन पासकोड! कृपया पुनः प्रयास करें।' };
     }
   },
 
@@ -2235,6 +2741,10 @@ export const api = {
     apiBase: string;
     isStaticHost: boolean;
     serverUsersCount?: number;
+    responsesCount?: number;
+    unreadResponsesCount?: number;
+    telegramConfigured?: boolean;
+    webhookConfigured?: boolean;
     hostLabel?: string;
   }> {
     const apiBase = getRemoteApiBaseUrl();
@@ -2247,22 +2757,31 @@ export const api = {
           apiBase,
           isStaticHost,
           serverUsersCount: res.usersCount,
+          responsesCount: res.responsesCount,
+          unreadResponsesCount: res.unreadResponsesCount,
+          telegramConfigured: Boolean(res.telegramConfigured),
+          webhookConfigured: Boolean(res.webhookConfigured),
           hostLabel: apiBase || res.host || (typeof window !== 'undefined' ? window.location.origin : ''),
         };
       }
     } catch {
       // static host or unreachable server
     }
+    const localResponses = buildLocalResponsesFromUsers();
     return {
       connected: false,
       mode: 'static_local_only',
       apiBase,
       isStaticHost,
+      responsesCount: localResponses.length,
+      unreadResponsesCount: localResponses.filter((r) => !r.seenByAdmin).length,
+      telegramConfigured: false,
+      webhookConfigured: false,
       hostLabel: typeof window !== 'undefined' ? window.location.hostname : '',
     };
   },
 
-  async getAdminUsers(): Promise<{ success: boolean; users?: User[]; fromServer?: boolean }> {
+  async getAdminUsers(): Promise<{ success: boolean; users?: User[]; fromServer?: boolean; unauthorized?: boolean }> {
     try {
       const res = await safeFetch('/api/admin/users');
       if (res?.success && Array.isArray(res.users)) {
@@ -2276,6 +2795,129 @@ export const api = {
     }
   },
 
+  async getAdminResponses(): Promise<{
+    success: boolean;
+    responses: FormResponseRecord[];
+    totalCount: number;
+    unreadCount: number;
+    fromServer: boolean;
+    unauthorized?: boolean;
+    alertChannels: { telegramConfigured: boolean; webhookConfigured: boolean };
+  }> {
+    try {
+      const res = await safeFetch('/api/admin/responses', { cache: 'no-store' });
+      if (res?.success && Array.isArray(res.responses)) {
+        saveLocalResponses(res.responses, false);
+        return {
+          success: true,
+          responses: res.responses,
+          totalCount: res.totalCount ?? res.responses.length,
+          unreadCount: res.unreadCount ?? res.responses.filter((r: FormResponseRecord) => !r.seenByAdmin).length,
+          fromServer: true,
+          alertChannels: {
+            telegramConfigured: Boolean(res.alertChannels?.telegramConfigured),
+            webhookConfigured: Boolean(res.alertChannels?.webhookConfigured),
+          },
+        };
+      }
+      if (res?.unauthorized) {
+        return {
+          success: false,
+          unauthorized: true,
+          responses: [],
+          totalCount: 0,
+          unreadCount: 0,
+          fromServer: true,
+          alertChannels: { telegramConfigured: false, webhookConfigured: false },
+        };
+      }
+    } catch {
+      // fall back to local immutable responses cache + users backfill
+    }
+    const local = buildLocalResponsesFromUsers();
+    return {
+      success: true,
+      responses: local,
+      totalCount: local.length,
+      unreadCount: local.filter((r) => !r.seenByAdmin).length,
+      fromServer: false,
+      alertChannels: { telegramConfigured: false, webhookConfigured: false },
+    };
+  },
+
+  async markResponsesSeen(opts: { responseId?: string; markAll?: boolean }): Promise<{
+    success: boolean;
+    updated?: number;
+    unreadCount: number;
+  }> {
+    // Always update local cache immediately for crisp UI responsiveness
+    const list = getLocalResponses();
+    const nowIso = new Date().toISOString();
+    let localUpdated = 0;
+    for (const r of list) {
+      if (opts.markAll || (opts.responseId && r.responseId === opts.responseId)) {
+        if (!r.seenByAdmin) {
+          r.seenByAdmin = true;
+          r.seenAt = nowIso;
+          localUpdated++;
+        }
+      }
+    }
+    if (localUpdated > 0) saveLocalResponses(list, true);
+
+    try {
+      const res = await safeFetch('/api/admin/responses/mark-seen', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(opts),
+      });
+      if (res?.success) {
+        return {
+          success: true,
+          updated: res.updated ?? localUpdated,
+          unreadCount: res.unreadCount ?? list.filter((r) => !r.seenByAdmin).length,
+        };
+      }
+    } catch {
+      // local cache already updated
+    }
+    return {
+      success: true,
+      updated: localUpdated,
+      unreadCount: list.filter((r) => !r.seenByAdmin).length,
+    };
+  },
+
+  async sendTestAdminAlert(): Promise<{
+    success: boolean;
+    realtimeWs?: boolean;
+    telegramConfigured?: boolean;
+    telegramSent?: boolean;
+    webhookConfigured?: boolean;
+    webhookSent?: boolean;
+    message?: string;
+  }> {
+    const token = this.getAdminToken();
+    try {
+      return await safeFetch('/api/admin/test-alert', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ token }),
+      });
+    } catch {
+      return {
+        success: false,
+        realtimeWs: false,
+        telegramConfigured: false,
+        webhookConfigured: false,
+        message: 'लाइव बैकएंड सर्वर कनेक्ट नहीं है — केवल लोकल अलर्ट/ध्वनि काम कर रही है।',
+      };
+    }
+  },
+
   async verifyUser(memberId: string, action: 'approve' | 'reject', reason?: string): Promise<any> {
     try {
       const res = await safeFetch(`/api/admin/user/${encodeURIComponent(memberId)}/verify`, {
@@ -2285,6 +2927,7 @@ export const api = {
       });
       if (res?.success && res.user) {
         upsertLocalUser(res.user);
+        syncVerificationToLocalResponses(res.user.memberId, action, res.user.rejectionReason || reason);
         await this.recordAuditLog({
           eventType: 'verification',
           status: action === 'approve' ? 'success' : 'rejected',
@@ -2318,6 +2961,7 @@ export const api = {
       users[idx] = user;
       syncUserToIncompleteRegs(user);
       saveLocalUsers(users, user.memberId);
+      syncVerificationToLocalResponses(user.memberId, action, user.rejectionReason);
       await this.recordAuditLog({
         eventType: 'verification',
         status: action === 'approve' ? 'success' : 'rejected',
@@ -2375,12 +3019,22 @@ export const api = {
 
   async cloudMerge(payload: {
     users?: User[];
+    formResponses?: FormResponseRecord[];
     messages?: ChatMessage[];
     directMessages?: DirectMessage[];
     contactInquiries?: ContactInquiry[];
     auditLogs?: AuditLogEntry[];
     settings?: Partial<SystemSettings> | null;
-  }): Promise<{ success: boolean; addedUsers?: number; updatedUsers?: number; totalUsers?: number; users?: User[]; message?: string; localOnly?: boolean }> {
+  }): Promise<{
+    success: boolean;
+    addedUsers?: number;
+    updatedUsers?: number;
+    totalUsers?: number;
+    totalResponses?: number;
+    users?: User[];
+    message?: string;
+    localOnly?: boolean;
+  }> {
     try {
       const res = await safeFetch('/api/admin/cloud-merge', {
         method: 'POST',
@@ -2389,6 +3043,9 @@ export const api = {
       });
       if (res?.success && Array.isArray(res.users)) {
         upsertLocalUsersBatch(res.users);
+      }
+      if (res?.success && Array.isArray(payload.formResponses) && payload.formResponses.length > 0) {
+        saveLocalResponses([...getLocalResponses(), ...payload.formResponses], true);
       }
       return res;
     } catch {
@@ -2402,6 +3059,10 @@ export const api = {
         updatedUsers = resLocal.updatedUsers;
         finalUsers = resLocal.users;
       }
+      if (Array.isArray(payload.formResponses) && payload.formResponses.length > 0) {
+        saveLocalResponses([...getLocalResponses(), ...payload.formResponses], true);
+      }
+      const allResponses = buildLocalResponsesFromUsers();
       if (Array.isArray(payload.messages)) {
         const msgs = getLocalMessages();
         const ids = new Set(msgs.map((m) => m.id));
@@ -2427,6 +3088,7 @@ export const api = {
         addedUsers,
         updatedUsers,
         totalUsers: finalUsers.length,
+        totalResponses: allResponses.length,
         users: finalUsers,
         localOnly: true,
       };
@@ -2545,7 +3207,9 @@ export const api = {
     for (const rec of pending) {
       try {
         if (rec.user && rec.user.memberId) {
-          const mergeRes = await this.cloudMerge({ users: [rec.user] });
+          const mergeRes = this.getAdminToken()
+            ? await this.cloudMerge({ users: [rec.user] }).catch(() => null)
+            : null;
           const restoreRes = await this.cloudRestoreLogin(rec.user, rec.payload?.deviceInfo, true).catch(() => null);
           if ((mergeRes?.success && !mergeRes?.localOnly) || restoreRes?.success) {
             const finalUser = restoreRes?.user || rec.user;

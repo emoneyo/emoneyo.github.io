@@ -253,7 +253,7 @@ export default function App() {
       // 2. Check if live backend server is reachable and auto-sync silently
       const health = await api.checkServerConnection();
       if (health.connected) {
-        if (cachedUsers.length > 0) {
+        if (cachedUsers.length > 0 && api.getAdminToken()) {
           await api.cloudMerge({ users: cachedUsers }).catch(() => {});
         }
         if (incompleteItems.length > 0) {
@@ -364,6 +364,13 @@ export default function App() {
             const parsed = JSON.parse(event.data);
             if (parsed?.type === 'force_logout') {
               handleForceLoggedOut(parsed.message);
+            } else if (parsed?.type === 'verification_updated' && parsed.user) {
+              setCurrentUser(parsed.user);
+              if (parsed.user.verificationStatus === 'rejected') {
+                setRejectionPopupUser(parsed.user);
+              } else if (parsed.user.verificationStatus === 'approved') {
+                setRejectionPopupUser(null);
+              }
             }
           } catch {
             // ignore malformed packets

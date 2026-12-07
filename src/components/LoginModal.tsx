@@ -7,7 +7,6 @@ import {
   Lock,
   AlertCircle,
   CheckCircle2,
-  HelpCircle,
   Copy,
   Check,
   ShieldCheck,
@@ -15,9 +14,9 @@ import {
   Calendar,
   ArrowLeft,
   Key,
-  Sparkles,
   Eye,
   EyeOff,
+  Smartphone,
 } from 'lucide-react';
 import { User } from '../types';
 import { EmoLogo, EmoneyOSpan } from './EmoLogo';
@@ -62,7 +61,9 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   const [copiedFid, setCopiedFid] = useState<boolean>(false);
 
   // 2. Forgot Password Fields
-  const [pwdMethod, setPwdMethod] = useState<'security_question' | 'joining_date'>('security_question');
+  const [pwdMethod, setPwdMethod] = useState<'security_question' | 'joining_date'>(
+    'security_question'
+  );
   const [fpIdentifier, setFpIdentifier] = useState<string>('');
   const [fpSecurityAnswer, setFpSecurityAnswer] = useState<string>('');
   const [fpPhone, setFpPhone] = useState<string>('');
@@ -84,7 +85,15 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     const isWindows = /Windows/i.test(userAgent);
     const isAndroid = /Android/i.test(userAgent);
     const isIOS = /iPhone|iPad|iPod/i.test(userAgent);
-    const osName = isAndroid ? 'Android' : isIOS ? 'iOS' : isWindows ? 'Windows' : isMac ? 'macOS' : 'Linux/Other';
+    const osName = isAndroid
+      ? 'Android'
+      : isIOS
+      ? 'iOS'
+      : isWindows
+      ? 'Windows'
+      : isMac
+      ? 'macOS'
+      : 'Linux/Other';
     const devType = isMobile ? 'mobile' : 'desktop';
     const devName = isMobile ? `${osName} Phone` : `${osName} Desktop`;
 
@@ -109,14 +118,13 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     e.preventDefault();
     setErrorMessage('');
     if (!identifier.trim() || !password.trim()) {
-      setErrorMessage('कृपया यूजर आईडी/ईमेल और पासवर्ड दर्ज करें।');
+      setErrorMessage('कृपया यूजर आईडी/ईमेल/मोबाइल और पासवर्ड दर्ज करें।');
       return;
     }
 
     setIsLoading(true);
     try {
       const deviceInfo = buildDeviceInfo();
-
       const data = await api.login({
         identifier: identifier.trim(),
         password: password.trim(),
@@ -128,8 +136,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({
       } else {
         setErrorMessage(data.message || 'यूजर आईडी या पासवर्ड गलत है।');
       }
-    } catch (err) {
-      setErrorMessage('लॉगिन करने में समस्या आई। नेटवर्क जांचें।');
+    } catch {
+      setErrorMessage('लॉगिन करने में समस्या आई। कृपया नेटवर्क जांचें।');
     } finally {
       setIsLoading(false);
     }
@@ -165,7 +173,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
       } else {
         setFidError(res.message || 'विवरण मेल नहीं खाया। कृपया सही जानकारी दर्ज करें।');
       }
-    } catch (err) {
+    } catch {
       setFidError('आईडी रिकवरी में तकनीकी त्रुटि आई। कृपया पुनः प्रयास करें।');
     } finally {
       setFidLoading(false);
@@ -201,7 +209,9 @@ export const LoginModal: React.FC<LoginModalProps> = ({
       });
 
       if (res.success) {
-        setFpSuccessMsg('पासवर्ड सफलतापूर्वक बदल दिया गया है! अब आप नए पासवर्ड से लॉगिन कर सकते हैं।');
+        setFpSuccessMsg(
+          'पासवर्ड सफलतापूर्वक बदल दिया गया है! अब आप नए पासवर्ड से किसी भी डिवाइस पर लॉगिन कर सकते हैं।'
+        );
         if (res.memberId) {
           setIdentifier(res.memberId);
         }
@@ -209,7 +219,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
       } else {
         setFpError(res.message || 'सत्यापन असफल रहा। कृपया दर्ज विवरण की जांच करें।');
       }
-    } catch (err) {
+    } catch {
       setFpError('पासवर्ड रीसेट करने में त्रुटि आई।');
     } finally {
       setFpLoading(false);
@@ -217,20 +227,20 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   };
 
   const copyFidToClipboard = (val: string) => {
-    navigator.clipboard.writeText(val);
+    void navigator.clipboard.writeText(val).catch(() => undefined);
     setCopiedFid(true);
     setTimeout(() => setCopiedFid(false), 2000);
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/80 backdrop-blur-xs animate-in fade-in duration-200">
-      <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full overflow-hidden flex flex-col border border-slate-200 max-h-[92vh]">
-        {/* Modal Header */}
-        <div className="bg-gradient-to-r from-blue-700 via-blue-600 to-indigo-700 px-5 py-4 text-white flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2.5">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/75 backdrop-blur-xs animate-in fade-in duration-200">
+      <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full overflow-hidden flex flex-col border border-slate-200 border-t-4 border-t-blue-600 max-h-[92vh]">
+        {/* Crisp Single-Elevation Header */}
+        <div className="bg-white px-5 py-4 border-b border-slate-200 flex items-start justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
             <EmoLogo variant="badge" size={38} />
-            <div>
-              <h2 className="font-black text-base sm:text-lg leading-tight flex items-center gap-1.5 flex-wrap">
+            <div className="min-w-0">
+              <h2 className="font-extrabold text-base sm:text-lg text-slate-900 leading-tight flex items-center gap-1.5 flex-wrap">
                 <EmoneyOSpan size="lg" />
                 <span>
                   {activeView === 'login'
@@ -240,18 +250,19 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                     : 'पासवर्ड रीसेट'}
                 </span>
               </h2>
-              <p className="text-[11px] text-blue-100 font-medium">
+              <p className="text-xs text-slate-500 mt-0.5">
                 {activeView === 'login'
-                  ? 'अपने व्यक्तिगत डैशबोर्ड में प्रवेश करें'
+                  ? 'अपने व्यक्तिगत डैशबोर्ड में सुरक्षित प्रवेश करें'
                   : activeView === 'forgot_id'
-                  ? 'पंजीकृत विवरण से मेंबर आईडी प्राप्त करें'
+                  ? 'पंजीकृत विवरण से अपनी Member ID खोजें'
                   : 'खाता सुरक्षा सत्यापन एवं नया पासवर्ड'}
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-1.5 rounded-full hover:bg-white/20 transition-colors text-white"
+            className="p-1.5 rounded-lg hover:bg-slate-100 transition-colors text-slate-400 hover:text-slate-700 shrink-0"
             title="बंद करें"
           >
             <X className="w-5 h-5" />
@@ -266,9 +277,9 @@ export const LoginModal: React.FC<LoginModalProps> = ({
               setActiveView('login');
               setErrorMessage('');
             }}
-            className={`flex-1 py-3 px-2 border-b-2 transition-all ${
+            className={`flex-1 py-2.5 px-2 border-b-2 transition-colors whitespace-nowrap ${
               activeView === 'login'
-                ? 'border-blue-600 text-blue-700 bg-white font-black'
+                ? 'border-blue-600 text-blue-700 bg-white'
                 : 'border-transparent text-slate-500 hover:text-slate-800'
             }`}
           >
@@ -281,9 +292,9 @@ export const LoginModal: React.FC<LoginModalProps> = ({
               setFidError('');
               setFidResult(null);
             }}
-            className={`flex-1 py-3 px-2 border-b-2 transition-all ${
+            className={`flex-1 py-2.5 px-2 border-b-2 transition-colors whitespace-nowrap ${
               activeView === 'forgot_id'
-                ? 'border-blue-600 text-blue-700 bg-white font-black'
+                ? 'border-blue-600 text-blue-700 bg-white'
                 : 'border-transparent text-slate-500 hover:text-slate-800'
             }`}
           >
@@ -296,9 +307,9 @@ export const LoginModal: React.FC<LoginModalProps> = ({
               setFpError('');
               setFpSuccessMsg('');
             }}
-            className={`flex-1 py-3 px-2 border-b-2 transition-all ${
+            className={`flex-1 py-2.5 px-2 border-b-2 transition-colors whitespace-nowrap ${
               activeView === 'forgot_password'
-                ? 'border-blue-600 text-blue-700 bg-white font-black'
+                ? 'border-blue-600 text-blue-700 bg-white'
                 : 'border-transparent text-slate-500 hover:text-slate-800'
             }`}
           >
@@ -311,16 +322,24 @@ export const LoginModal: React.FC<LoginModalProps> = ({
           {/* ==================== VIEW 1: STANDARD LOGIN ==================== */}
           {activeView === 'login' && (
             <form onSubmit={handleLogin} className="space-y-4">
+              {/* Quiet Multi-Device Note */}
+              <div className="flex items-start gap-2 text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+                <Smartphone className="w-3.5 h-3.5 text-blue-600 shrink-0 mt-0.5" />
+                <span>
+                  किसी भी डिवाइस से Member ID / @username / मोबाइल / ईमेल से लॉगिन करें · सिंगल-एक्टिव-सेशन सुरक्षा सक्रिय
+                </span>
+              </div>
+
               {errorMessage && (
-                <div className="p-3 bg-rose-50 border border-rose-300 rounded-2xl flex items-start gap-2.5 text-rose-700 text-xs font-semibold">
+                <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl flex items-start gap-2.5 text-rose-700 text-xs font-semibold">
                   <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
                   <span>{errorMessage}</span>
                 </div>
               )}
 
               <div>
-                <div className="flex items-center justify-between mb-1 gap-2 flex-wrap">
-                  <label className="text-xs font-bold text-slate-700 uppercase tracking-wide">
+                <div className="flex items-center justify-between mb-1 gap-2">
+                  <label className="text-xs font-semibold text-slate-700">
                     यूजर आईडी / @यूजरनेम / ईमेल / मोबाइल
                   </label>
                   <button
@@ -329,54 +348,53 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                       setActiveView('forgot_id');
                       setFidError('');
                     }}
-                    className="text-[11px] font-bold text-blue-600 hover:text-blue-800"
+                    className="text-[11px] font-semibold text-blue-600 hover:underline whitespace-nowrap shrink-0"
                   >
                     आईडी भूल गए?
                   </button>
                 </div>
                 <div className="relative">
-                  <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
                     required
-                    placeholder="उदा. EMO10RK01 या @username या 9876543210"
+                    placeholder="उदा. EMO10RK01, @username या 9876543210"
                     value={identifier}
                     onChange={(e) => setIdentifier(e.target.value)}
-                    className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-300 text-xs sm:text-sm font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
+                    className="w-full pl-9 pr-3 py-2.5 rounded-lg border border-slate-300 text-xs sm:text-sm font-semibold tabular-nums focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:outline-hidden"
                   />
                 </div>
               </div>
 
               <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="text-xs font-bold text-slate-700 uppercase tracking-wide">
-                    पासवर्ड
-                  </label>
+                <div className="flex items-center justify-between mb-1 gap-2">
+                  <label className="text-xs font-semibold text-slate-700">पासवर्ड</label>
                   <button
                     type="button"
                     onClick={() => {
                       setActiveView('forgot_password');
                       setFpError('');
                     }}
-                    className="text-[11px] font-bold text-blue-600 hover:text-blue-800"
+                    className="text-[11px] font-semibold text-blue-600 hover:underline whitespace-nowrap shrink-0"
                   >
                     पासवर्ड भूल गए?
                   </button>
                 </div>
                 <div className="relative">
-                  <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     type={showPassword ? 'text' : 'password'}
                     required
                     placeholder="अपना पासवर्ड दर्ज करें"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    className="w-full pl-10 pr-10 py-2.5 rounded-xl border border-slate-300 text-xs sm:text-sm font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
+                    className="w-full pl-9 pr-9 py-2.5 rounded-lg border border-slate-300 text-xs sm:text-sm font-medium focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:outline-hidden"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5"
+                    title={showPassword ? 'छुपाएं' : 'दिखाएं'}
                   >
                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
@@ -386,26 +404,24 @@ export const LoginModal: React.FC<LoginModalProps> = ({
               <button
                 type="submit"
                 disabled={isLoading}
-                className="w-full py-3.5 px-4 rounded-xl font-black text-xs sm:text-sm text-white bg-blue-600 hover:bg-blue-700 shadow-md shadow-blue-500/25 active:scale-95 transition-all disabled:opacity-50 flex items-center justify-center gap-2"
+                className="w-full py-3 px-4 rounded-xl font-extrabold text-xs sm:text-sm text-white bg-blue-600 hover:bg-blue-700 active:scale-[0.99] transition-all disabled:opacity-50 flex items-center justify-center gap-2"
               >
                 <LogIn className="w-4 h-4" />
-                <span className="flex items-center gap-1.5 flex-wrap justify-center">
-                  <span>{isLoading ? 'सत्यापित किया जा रहा है...' : 'डैशबोर्ड में प्रवेश करें'}</span>
-                </span>
+                <span>{isLoading ? 'सत्यापित किया जा रहा है...' : 'डैशबोर्ड में प्रवेश करें'}</span>
               </button>
 
-              <div className="pt-2 text-center border-t border-slate-100">
+              <div className="pt-3 text-center border-t border-slate-100">
                 <p className="text-xs text-slate-600">
-                  क्या आपका अभी तक अकाउंट नहीं है?{' '}
+                  नए सदस्य हैं?{' '}
                   <button
                     type="button"
                     onClick={() => {
                       onClose();
                       onSwitchToRegister();
                     }}
-                    className="text-blue-600 font-extrabold hover:underline"
+                    className="text-blue-600 font-bold hover:underline"
                   >
-                    नया रजिस्ट्रेशन करें
+                    नया रजिस्ट्रेशन फॉर्म भरें
                   </button>
                 </p>
               </div>
@@ -415,134 +431,136 @@ export const LoginModal: React.FC<LoginModalProps> = ({
           {/* ==================== VIEW 2: FORGOT ID (RECOVER MEMBER ID) ==================== */}
           {activeView === 'forgot_id' && (
             <div className="space-y-4">
-              <div className="p-3 bg-blue-50/80 border border-blue-200 rounded-2xl flex items-start gap-2.5 text-blue-900 text-xs leading-relaxed">
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl flex items-start gap-2 text-slate-700 text-xs leading-relaxed">
                 <ShieldCheck className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
                 <span>
-                  <strong>आईडी रिकवरी:</strong> रजिस्ट्रेशन के समय दर्ज किया गया रजिस्टर्ड मोबाइल नंबर, ईमेल और सुरक्षा प्रश्न का उत्तर दर्ज करें।
+                  रजिस्ट्रेशन में दर्ज किया गया मोबाइल नंबर, ईमेल और सुरक्षा प्रश्न का उत्तर दर्ज कर अपनी Member ID प्राप्त करें।
                 </span>
               </div>
 
               {fidError && (
-                <div className="p-3 bg-rose-50 border border-rose-300 rounded-2xl flex items-start gap-2.5 text-rose-700 text-xs font-semibold">
+                <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl flex items-start gap-2.5 text-rose-700 text-xs font-semibold">
                   <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
                   <span>{fidError}</span>
                 </div>
               )}
 
               {fidResult ? (
-                /* Found Member ID Presentation Card */
-                <div className="p-4 bg-emerald-50 border border-emerald-300 rounded-2xl space-y-3 animate-in zoom-in-95">
-                  <div className="flex items-center gap-2 text-emerald-800 font-black text-xs uppercase">
+                <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl space-y-3">
+                  <div className="flex items-center gap-2 text-emerald-800 font-bold text-xs">
                     <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                    <span>आपकी मेंबर आईडी सफलतापूर्वक मिल गई!</span>
+                    <span>आपकी मेंबर आईडी सफलतापूर्वक मिल गई</span>
                   </div>
 
-                  <div className="bg-white p-3.5 rounded-xl border border-emerald-200 space-y-2 text-xs">
-                    <div className="flex items-center justify-between">
-                      <span className="text-slate-500 font-bold uppercase text-[10px]">आपकी मेंबर आईडी:</span>
-                      <div className="flex items-center gap-1.5 bg-blue-50 px-2.5 py-1 rounded-lg border border-blue-200">
-                        <span className="font-mono font-black text-sm text-blue-700">{fidResult.memberId}</span>
+                  <div className="bg-white border border-emerald-200 rounded-lg divide-y divide-slate-100 text-xs">
+                    <div className="px-3 py-2.5 flex items-center justify-between gap-2">
+                      <span className="text-slate-500 font-semibold">Member ID</span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono font-extrabold text-sm text-blue-700 tabular-nums">
+                          {fidResult.memberId}
+                        </span>
                         <button
                           type="button"
                           onClick={() => copyFidToClipboard(fidResult.memberId)}
-                          className="p-1 hover:bg-blue-100 rounded text-blue-700"
+                          className="p-1 hover:bg-slate-100 rounded text-slate-600"
                           title="आईडी कॉपी करें"
                         >
-                          {copiedFid ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                          {copiedFid ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-600" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
                         </button>
                       </div>
                     </div>
-
-                    <div className="flex items-center justify-between text-slate-700">
-                      <span className="font-medium text-slate-500">सदस्य का नाम:</span>
-                      <span className="font-bold">{fidResult.name}</span>
+                    <div className="px-3 py-2 flex items-center justify-between">
+                      <span className="text-slate-500">सदस्य का नाम</span>
+                      <span className="font-bold text-slate-900">{fidResult.name}</span>
                     </div>
-
                     {fidResult.joiningDate && (
-                      <div className="flex items-center justify-between text-slate-700">
-                        <span className="font-medium text-slate-500">जॉइनिंग तारीख:</span>
-                        <span className="font-mono font-semibold text-slate-600">
+                      <div className="px-3 py-2 flex items-center justify-between">
+                        <span className="text-slate-500">जॉइनिंग तारीख</span>
+                        <span className="font-mono tabular-nums text-slate-700">
                           {new Date(fidResult.joiningDate).toLocaleDateString('hi-IN')}
                         </span>
                       </div>
                     )}
                   </div>
 
-                  <div className="space-y-2 pt-1">
+                  <div className="space-y-2">
                     <button
                       type="button"
                       onClick={() => {
                         setIdentifier(fidResult.memberId);
                         setActiveView('login');
                       }}
-                      className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs rounded-xl shadow-md transition-all active:scale-95 flex items-center justify-center gap-2"
+                      className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl transition-colors flex items-center justify-center gap-1.5"
                     >
                       <LogIn className="w-4 h-4" />
                       <span>इस आईडी से लॉगिन करें</span>
                     </button>
-
                     <button
                       type="button"
                       onClick={() => {
                         setFpIdentifier(fidResult.memberId);
                         setActiveView('forgot_password');
                       }}
-                      className="w-full py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs rounded-xl transition-all"
+                      className="w-full py-2 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 font-semibold text-xs rounded-xl transition-colors"
                     >
                       पासवर्ड भी रीसेट करना चाहते हैं?
                     </button>
                   </div>
                 </div>
               ) : (
-                /* Form to find Member ID */
-                <form onSubmit={handleRecoverId} className="space-y-3.5">
+                <form onSubmit={handleRecoverId} className="space-y-3">
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">
-                      रजिस्टर्ड मोबाइल नंबर (Reg Number) *
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      रजिस्टर्ड मोबाइल नंबर *
                     </label>
                     <div className="relative">
-                      <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                      <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                       <input
                         type="tel"
                         required
+                        inputMode="numeric"
                         placeholder="उदा. 9876543210"
                         value={fidPhone}
                         onChange={(e) => setFidPhone(e.target.value)}
-                        className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-300 text-xs sm:text-sm font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
+                        className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-300 font-mono tabular-nums text-xs sm:text-sm font-semibold focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:outline-hidden"
                       />
                     </div>
                   </div>
 
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
                       रजिस्टर्ड ईमेल आईडी *
                     </label>
                     <div className="relative">
-                      <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                      <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                       <input
                         type="email"
                         required
                         placeholder="उदा. rahul@gmail.com"
                         value={fidEmail}
                         onChange={(e) => setFidEmail(e.target.value)}
-                        className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-300 text-xs sm:text-sm font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
+                        className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-300 text-xs sm:text-sm font-medium focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:outline-hidden"
                       />
                     </div>
                   </div>
 
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">
-                      सुरक्षा प्रश्न का उत्तर (पसंदीदा शहर या स्कूल) *
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      सुरक्षा प्रश्न का उत्तर (पसंदीदा शहर / स्कूल) *
                     </label>
                     <div className="relative">
-                      <ShieldCheck className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                      <ShieldCheck className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                       <input
                         type="text"
                         required
                         placeholder="रजिस्ट्रेशन में दिया गया उत्तर"
                         value={fidSecurityAnswer}
                         onChange={(e) => setFidSecurityAnswer(e.target.value)}
-                        className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-300 text-xs sm:text-sm font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
+                        className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-300 text-xs sm:text-sm font-medium focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:outline-hidden"
                       />
                     </div>
                   </div>
@@ -551,7 +569,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setActiveView('login')}
-                      className="px-4 py-2.5 border border-slate-300 text-slate-700 font-bold text-xs rounded-xl hover:bg-slate-100 transition-colors flex items-center gap-1.5"
+                      className="px-3.5 py-2.5 border border-slate-300 text-slate-700 font-bold text-xs rounded-xl hover:bg-slate-50 transition-colors flex items-center gap-1 whitespace-nowrap shrink-0"
                     >
                       <ArrowLeft className="w-3.5 h-3.5" />
                       <span>वापस</span>
@@ -559,7 +577,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                     <button
                       type="submit"
                       disabled={fidLoading}
-                      className="flex-1 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-black text-xs rounded-xl shadow-md transition-all active:scale-95 disabled:opacity-50"
+                      className="flex-1 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs rounded-xl transition-colors disabled:opacity-50"
                     >
                       {fidLoading ? 'आईडी खोज रहे हैं...' : 'आईडी खोजें'}
                     </button>
@@ -573,16 +591,16 @@ export const LoginModal: React.FC<LoginModalProps> = ({
           {activeView === 'forgot_password' && (
             <div className="space-y-4">
               {/* Method Toggle */}
-              <div className="bg-slate-100 p-1 rounded-xl flex gap-1 text-[11px] font-bold">
+              <div className="bg-slate-100 p-1 rounded-lg flex gap-1 text-[11px] font-bold">
                 <button
                   type="button"
                   onClick={() => {
                     setPwdMethod('security_question');
                     setFpError('');
                   }}
-                  className={`flex-1 py-1.5 px-2 rounded-lg transition-all ${
+                  className={`flex-1 py-1.5 px-2 rounded-md transition-colors whitespace-nowrap ${
                     pwdMethod === 'security_question'
-                      ? 'bg-white text-blue-700 shadow-xs font-black'
+                      ? 'bg-white text-blue-700 border border-slate-200'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
@@ -594,54 +612,52 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                     setPwdMethod('joining_date');
                     setFpError('');
                   }}
-                  className={`flex-1 py-1.5 px-2 rounded-lg transition-all ${
+                  className={`flex-1 py-1.5 px-2 rounded-md transition-colors whitespace-nowrap ${
                     pwdMethod === 'joining_date'
-                      ? 'bg-white text-blue-700 shadow-xs font-black'
+                      ? 'bg-white text-blue-700 border border-slate-200'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  सुरक्षा प्रश्न भूल गए? (बैकअप)
+                  जॉइनिंग तारीख द्वारा
                 </button>
               </div>
 
-              {/* Instructions banner */}
               {pwdMethod === 'security_question' ? (
-                <div className="p-3 bg-blue-50/80 border border-blue-200 rounded-2xl flex items-start gap-2.5 text-blue-900 text-xs">
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl flex items-start gap-2 text-slate-700 text-xs">
                   <KeyRound className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
                   <span>
-                    यूजर आईडी, ईमेल या मोबाइल नंबर में से कुछ भी दर्ज करें और सुरक्षा प्रश्न का उत्तर देकर नया पासवर्ड सेट करें।
+                    Member ID, ईमेल या मोबाइल दर्ज करें और सुरक्षा उत्तर से नया पासवर्ड सेट करें।
                   </span>
                 </div>
               ) : (
-                <div className="p-3 bg-amber-50 border border-amber-300 rounded-2xl flex items-start gap-2.5 text-amber-900 text-xs">
+                <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl flex items-start gap-2 text-amber-900 text-xs">
                   <Calendar className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                   <span>
-                    <strong>सुरक्षा प्रश्न भूल जाने पर:</strong> अपना रजिस्टर्ड मोबाइल नंबर, ईमेल और रजिस्ट्रेशन की जॉइनिंग तारीख दर्ज कर नया पासवर्ड बनाएं।
+                    सुरक्षा उत्तर भूलने पर रजिस्टर्ड मोबाइल, ईमेल और जॉइनिंग तारीख से पासवर्ड रीसेट करें।
                   </span>
                 </div>
               )}
 
               {fpError && (
-                <div className="p-3 bg-rose-50 border border-rose-300 rounded-2xl flex items-start gap-2.5 text-rose-700 text-xs font-semibold">
+                <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl flex items-start gap-2.5 text-rose-700 text-xs font-semibold">
                   <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
                   <span>{fpError}</span>
                 </div>
               )}
 
               {fpSuccessMsg ? (
-                /* Success Banner */
-                <div className="p-4 bg-emerald-50 border border-emerald-300 rounded-2xl space-y-3 text-center">
+                <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl space-y-3 text-center">
                   <CheckCircle2 className="w-8 h-8 text-emerald-600 mx-auto" />
-                  <p className="text-xs sm:text-sm font-black text-emerald-900">{fpSuccessMsg}</p>
+                  <p className="text-xs sm:text-sm font-bold text-emerald-900">{fpSuccessMsg}</p>
                   <button
                     type="button"
                     onClick={() => {
                       setActiveView('login');
                       setFpSuccessMsg('');
                     }}
-                    className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs rounded-xl shadow-md transition-all active:scale-95"
+                    className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl transition-colors"
                   >
-                    नए पासवर्ड से अभी लॉगिन करें
+                    नए पासवर्ड से लॉगिन करें
                   </button>
                 </div>
               ) : (
@@ -649,7 +665,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                   {pwdMethod === 'security_question' ? (
                     <>
                       <div>
-                        <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
                           यूजर आईडी / ईमेल / मोबाइल नंबर *
                         </label>
                         <input
@@ -658,13 +674,13 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                           placeholder="मेंबर आईडी या ईमेल या मोबाइल"
                           value={fpIdentifier}
                           onChange={(e) => setFpIdentifier(e.target.value)}
-                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs sm:text-sm font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs sm:text-sm font-semibold tabular-nums focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:outline-hidden"
                         />
                       </div>
 
                       <div>
-                        <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">
-                          सुरक्षा प्रश्न का उत्तर (Security Answer) *
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          सुरक्षा प्रश्न का उत्तर *
                         </label>
                         <input
                           type="text"
@@ -672,28 +688,29 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                           placeholder="पसंदीदा शहर या स्कूल का नाम"
                           value={fpSecurityAnswer}
                           onChange={(e) => setFpSecurityAnswer(e.target.value)}
-                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs sm:text-sm font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs sm:text-sm font-medium focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:outline-hidden"
                         />
                       </div>
                     </>
                   ) : (
                     <>
                       <div>
-                        <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
                           रजिस्टर्ड मोबाइल नंबर *
                         </label>
                         <input
                           type="tel"
                           required
+                          inputMode="numeric"
                           placeholder="उदा. 9876543210"
                           value={fpPhone}
                           onChange={(e) => setFpPhone(e.target.value)}
-                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs sm:text-sm font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono tabular-nums text-xs sm:text-sm font-semibold focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:outline-hidden"
                         />
                       </div>
 
                       <div>
-                        <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
                           रजिस्टर्ड ईमेल आईडी *
                         </label>
                         <input
@@ -702,73 +719,80 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                           placeholder="उदा. rahul@gmail.com"
                           value={fpEmail}
                           onChange={(e) => setFpEmail(e.target.value)}
-                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs sm:text-sm font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs sm:text-sm font-medium focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:outline-hidden"
                         />
                       </div>
 
                       <div>
-                        <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1 flex items-center justify-between">
-                          <span>जॉइनिंग तारीख (रजिस्ट्रेशन दिनांक) *</span>
-                          <span className="text-[10px] text-slate-400 font-normal">YYYY-MM-DD</span>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center justify-between">
+                          <span>जॉइनिंग तारीख *</span>
+                          <span className="text-[10px] text-slate-400 font-mono">YYYY-MM-DD</span>
                         </label>
                         <input
                           type="date"
                           required
                           value={fpJoiningDate}
                           onChange={(e) => setFpJoiningDate(e.target.value)}
-                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs sm:text-sm font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono tabular-nums text-xs sm:text-sm font-medium focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:outline-hidden"
                         />
                       </div>
                     </>
                   )}
 
-                  {/* New Password Fields */}
-                  <div className="pt-1 border-t border-slate-150">
-                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">
-                      नया पासवर्ड (New Password - न्यूनतम 6 अक्षर) *
-                    </label>
-                    <div className="relative">
-                      <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                      <input
-                        type={showFpNewPassword ? 'text' : 'password'}
-                        required
-                        placeholder="नया पासवर्ड बनाएं"
-                        value={fpNewPassword}
-                        onChange={(e) => setFpNewPassword(e.target.value)}
-                        className="w-full pl-10 pr-10 py-2.5 rounded-xl border border-slate-300 text-xs sm:text-sm font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowFpNewPassword(!showFpNewPassword)}
-                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5"
-                      >
-                        {showFpNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                      </button>
+                  <div className="pt-2 border-t border-slate-100 space-y-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        नया पासवर्ड (न्यूनतम 6 अक्षर) *
+                      </label>
+                      <div className="relative">
+                        <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type={showFpNewPassword ? 'text' : 'password'}
+                          required
+                          minLength={6}
+                          placeholder="नया पासवर्ड बनाएं"
+                          value={fpNewPassword}
+                          onChange={(e) => setFpNewPassword(e.target.value)}
+                          className="w-full pl-9 pr-9 py-2 rounded-lg border border-slate-300 text-xs sm:text-sm font-medium focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:outline-hidden"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowFpNewPassword(!showFpNewPassword)}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5"
+                        >
+                          {showFpNewPassword ? (
+                            <EyeOff className="w-4 h-4" />
+                          ) : (
+                            <Eye className="w-4 h-4" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        पासवर्ड पुनः दर्ज करें *
+                      </label>
+                      <div className="relative">
+                        <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type={showFpNewPassword ? 'text' : 'password'}
+                          required
+                          minLength={6}
+                          placeholder="वही नया पासवर्ड लिखें"
+                          value={fpConfirmPassword}
+                          onChange={(e) => setFpConfirmPassword(e.target.value)}
+                          className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-300 text-xs sm:text-sm font-medium focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:outline-hidden"
+                        />
+                      </div>
                     </div>
                   </div>
 
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">
-                      नया पासवर्ड पुनः दर्ज करें (Confirm Password) *
-                    </label>
-                    <div className="relative">
-                      <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                      <input
-                        type={showFpNewPassword ? 'text' : 'password'}
-                        required
-                        placeholder="पुष्टि के लिए वही पासवर्ड दर्ज करें"
-                        value={fpConfirmPassword}
-                        onChange={(e) => setFpConfirmPassword(e.target.value)}
-                        className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-300 text-xs sm:text-sm font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="flex gap-2 pt-2">
+                  <div className="flex gap-2 pt-1">
                     <button
                       type="button"
                       onClick={() => setActiveView('login')}
-                      className="px-4 py-2.5 border border-slate-300 text-slate-700 font-bold text-xs rounded-xl hover:bg-slate-100 transition-colors flex items-center gap-1.5"
+                      className="px-3.5 py-2.5 border border-slate-300 text-slate-700 font-bold text-xs rounded-xl hover:bg-slate-50 transition-colors flex items-center gap-1 whitespace-nowrap shrink-0"
                     >
                       <ArrowLeft className="w-3.5 h-3.5" />
                       <span>लॉगिन</span>
@@ -776,10 +800,10 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                     <button
                       type="submit"
                       disabled={fpLoading}
-                      className="flex-1 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-black text-xs rounded-xl shadow-md transition-all active:scale-95 disabled:opacity-50 flex items-center justify-center gap-1.5"
+                      className="flex-1 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs rounded-xl transition-colors disabled:opacity-50 flex items-center justify-center gap-1.5"
                     >
                       <Key className="w-3.5 h-3.5" />
-                      <span>{fpLoading ? 'पासवर्ड बदल रहे हैं...' : 'नया पासवर्ड सहेजें'}</span>
+                      <span>{fpLoading ? 'सहेजा जा रहा है...' : 'नया पासवर्ड सहेजें'}</span>
                     </button>
                   </div>
                 </form>
