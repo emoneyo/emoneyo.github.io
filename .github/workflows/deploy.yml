@@ -23,19 +23,34 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
+      - name: Setup Node.js 22 (Required for Vite 8)
         uses: actions/setup-node@v4
         with:
-          node-version: 20
-          cache: 'npm'
+          node-version: '22'
 
       - name: Install Dependencies
-        run: npm install
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: TypeScript Type Check
+        run: npm run lint
 
       - name: Build Static App for GitHub Pages
         env:
           VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || secrets.VITE_API_BASE_URL }}
         run: npm run build
+
+      - name: Verify Build Output & Privacy Strip
+        run: |
+          test -f dist/index.html
+          test -f dist/404.html
+          test -f dist/.nojekyll
+          test ! -d dist/assets/aistudio
+          echo "GitHub Pages artifact verified cleanly."
 
       - name: Setup Pages
         uses: actions/configure-pages@v4

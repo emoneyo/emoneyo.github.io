@@ -945,7 +945,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
           <span className="safe-wrap">क्विक सर्विसेज व अर्निंग डैशबोर्ड (Quick Actions)</span>
         </h3>
 
-        <div className="grid grid-cols-4 sm:grid-cols-5 lg:grid-cols-10 gap-1.5 sm:gap-2.5 text-center">
+        <div className="grid grid-cols-3 min-[400px]:grid-cols-4 sm:grid-cols-5 lg:grid-cols-10 gap-1.5 sm:gap-2.5 text-center">
           {/* Tile 0: IOIS CHAT & HELP */}
           <button
             onClick={() => {

@@ -125,10 +125,10 @@ export const PlansSection: React.FC<PlansSectionProps> = ({
         </p>
 
         {/* Category Tabs: Normal vs Fast */}
-        <div className="mt-6 flex flex-wrap justify-center p-1 bg-slate-200/80 rounded-2xl shadow-inner max-w-full gap-1">
+        <div className="mt-6 grid grid-cols-1 min-[420px]:grid-cols-2 sm:inline-flex justify-center p-1 bg-slate-200/80 rounded-2xl shadow-inner max-w-full gap-1">
           <button
             onClick={() => setActiveTab('normal')}
-            className={`flex items-center justify-center gap-1.5 py-2 px-3 sm:px-6 rounded-xl font-black text-[11px] sm:text-sm transition-all flex-1 sm:flex-initial min-w-[140px] ${
+            className={`flex items-center justify-center gap-1.5 py-2.5 sm:py-2 px-3 sm:px-6 rounded-xl font-black text-[11px] sm:text-sm transition-all min-w-0 ${
               activeTab === 'normal'
                 ? 'bg-blue-700 text-white shadow-md'
                 : 'text-slate-700 hover:text-slate-950'
@@ -139,7 +139,7 @@ export const PlansSection: React.FC<PlansSectionProps> = ({
           </button>
           <button
             onClick={() => setActiveTab('fast')}
-            className={`flex items-center justify-center gap-1.5 py-2 px-3 sm:px-6 rounded-xl font-black text-[11px] sm:text-sm transition-all flex-1 sm:flex-initial min-w-[140px] ${
+            className={`flex items-center justify-center gap-1.5 py-2.5 sm:py-2 px-3 sm:px-6 rounded-xl font-black text-[11px] sm:text-sm transition-all min-w-0 ${
               activeTab === 'fast'
                 ? 'bg-blue-700 text-white shadow-md'
                 : 'text-slate-700 hover:text-slate-950'

@@ -117,10 +117,10 @@ export const EmoLogo: React.FC<EmoLogoProps> = ({
     <div className={`flex items-center gap-2 select-none shrink-0 ${className}`}>
       {renderEmblem(size || 38, 'ring-1 ring-amber-400/80 shadow-sm')}
       <div className="flex flex-col leading-none">
-        <span className="font-black text-lg sm:text-xl tracking-tight rainbow-text">
+        <span className="font-black text-base min-[380px]:text-lg sm:text-xl tracking-tight rainbow-text">
           EmoneyO
         </span>
-        <span className="text-[9px] sm:text-[10px] font-bold text-slate-500 tracking-tight mt-0.5 whitespace-nowrap">
+        <span className="hidden min-[380px]:block text-[9px] sm:text-[10px] font-bold text-slate-500 tracking-tight mt-0.5 whitespace-nowrap">
           EARN MONEY ONLINE
         </span>
       </div>

@@ -54,6 +54,8 @@ import {
   ClipboardPaste,
   Inbox,
   BellRing,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import {
   User,
@@ -224,6 +226,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [syncModalMode, setSyncModalMode] = useState<null | 'export' | 'import'>(null);
   const [syncCodeText, setSyncCodeText] = useState<string>('');
   const [isImportingSyncCode, setIsImportingSyncCode] = useState<boolean>(false);
+  const [autoSyncEnabled, setAutoSyncEnabled] = useState<boolean>(true);
+  const [isAutoSyncing, setIsAutoSyncing] = useState<boolean>(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string>('');
+  const [mobileSyncBarOpen, setMobileSyncBarOpen] = useState<boolean>(false);
+  const syncInFlightRef = useRef<boolean>(false);
 
   const defaultLeaderProfiles = {
     founder: {
@@ -622,7 +629,36 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     );
   };
 
-  // Dedicated Real-Time Admin WebSocket for instant Google-Form-style submission alerts
+  // Unified non-overlapping live sync across all Admin Panel sections
+  const runLiveAdminSync = async (silent = true, allowAlert = true, forceMonitor = false) => {
+    if (syncInFlightRef.current) return;
+    syncInFlightRef.current = true;
+    setIsAutoSyncing(true);
+    try {
+      await Promise.allSettled([
+        fetchAdminResponses(silent, allowAlert),
+        fetchAdminUsers(silent),
+        fetchAllMessages(),
+        fetchAuditLogsData(true),
+        refreshConnectionStatus(),
+        ...(forceMonitor || adminActiveTab === 'iois_monitor' ? [fetchIoisMonitorData()] : []),
+      ]);
+      const now = new Date();
+      setLastSyncedAt(
+        now.toLocaleTimeString('en-IN', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+          hour12: false,
+        })
+      );
+    } finally {
+      syncInFlightRef.current = false;
+      setIsAutoSyncing(false);
+    }
+  };
+
+  // Dedicated Real-Time Admin WebSocket with automatic exponential-backoff reconnect + keepalive ping
   useEffect(() => {
     if (!isOpen || !isAuthenticated) {
       setAdminWsConnected(false);
@@ -634,99 +670,214 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setAdminWsConnected(false);
       return;
     }
+
+    let cancelled = false;
     let ws: WebSocket | null = null;
-    try {
-      ws = new WebSocket(wsUrl);
-      ws.onopen = () => {
-        ws?.send(JSON.stringify({ type: 'admin_auth', token }));
-      };
-      ws.onmessage = (event) => {
-        try {
-          const parsed = JSON.parse(event.data);
-          if (parsed?.type === 'admin_auth_ack') {
-            setAdminWsConnected(true);
-            if (typeof parsed.unreadCount === 'number') {
-              setUnreadResponsesCount(parsed.unreadCount);
-            }
-          } else if (parsed?.type === 'new_form_response' && parsed.response) {
-            const incoming = parsed.response as FormResponseRecord;
-            const isFresh = !knownResponseIdsRef.current.has(incoming.responseId);
-            knownResponseIdsRef.current.add(incoming.responseId);
-            hasSeededKnownResponsesRef.current = true;
-            setFormResponses((prev) => {
-              const rest = prev.filter((r) => r.responseId !== incoming.responseId);
-              return [incoming, ...rest];
-            });
-            if (typeof parsed.unreadCount === 'number') {
-              setUnreadResponsesCount(parsed.unreadCount);
-            } else if (isFresh && !incoming.seenByAdmin) {
-              setUnreadResponsesCount((c) => c + 1);
-            }
-            if (isFresh) {
-              triggerCreatorAlertForResponse(incoming);
-            }
-            void fetchAdminUsers(true);
-            void fetchAuditLogsData(true);
-          } else if (parsed?.type === 'test_alert') {
-            setTestAlertFeedback(
-              parsed.message || 'लाइव एडमिन अलर्ट चैनल सक्रिय है (WebSocket connected)!'
-            );
-          }
-        } catch {
-          // ignore malformed packet
-        }
-      };
-      ws.onclose = () => setAdminWsConnected(false);
-      ws.onerror = () => setAdminWsConnected(false);
-    } catch {
-      setAdminWsConnected(false);
-    }
-    return () => {
-      setAdminWsConnected(false);
-      try {
-        ws?.close();
-      } catch {
-        // ignore
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let pingTimer: ReturnType<typeof setInterval> | null = null;
+    let attempt = 0;
+
+    const cleanupSocket = () => {
+      if (pingTimer) {
+        clearInterval(pingTimer);
+        pingTimer = null;
       }
+      if (ws) {
+        try {
+          ws.onopen = null;
+          ws.onmessage = null;
+          ws.onclose = null;
+          ws.onerror = null;
+          ws.close();
+        } catch {
+          // ignore
+        }
+        ws = null;
+      }
+    };
+
+    const scheduleReconnect = () => {
+      if (cancelled || reconnectTimer) return;
+      const delay = Math.min(2000 * Math.pow(2, attempt), 15000);
+      attempt = Math.min(attempt + 1, 5);
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        connect();
+      }, delay);
+    };
+
+    const connect = () => {
+      if (cancelled) return;
+      const latestToken = api.getAdminToken();
+      if (!latestToken) {
+        setAdminWsConnected(false);
+        return;
+      }
+      cleanupSocket();
+      try {
+        ws = new WebSocket(wsUrl);
+        ws.onopen = () => {
+          attempt = 0;
+          ws?.send(JSON.stringify({ type: 'admin_auth', token: latestToken }));
+          pingTimer = setInterval(() => {
+            if (ws && ws.readyState === WebSocket.OPEN) {
+              try {
+                ws.send(JSON.stringify({ type: 'ping' }));
+              } catch {
+                // ignore
+              }
+            }
+          }, 25000);
+        };
+        ws.onmessage = (event) => {
+          try {
+            const parsed = JSON.parse(event.data);
+            if (parsed?.type === 'admin_auth_ack') {
+              setAdminWsConnected(true);
+              if (typeof parsed.unreadCount === 'number') {
+                setUnreadResponsesCount(parsed.unreadCount);
+              }
+            } else if (parsed?.type === 'new_form_response' && parsed.response) {
+              const incoming = parsed.response as FormResponseRecord;
+              const isFresh = !knownResponseIdsRef.current.has(incoming.responseId);
+              knownResponseIdsRef.current.add(incoming.responseId);
+              hasSeededKnownResponsesRef.current = true;
+              setFormResponses((prev) => {
+                const rest = prev.filter((r) => r.responseId !== incoming.responseId);
+                return [incoming, ...rest];
+              });
+              if (typeof parsed.unreadCount === 'number') {
+                setUnreadResponsesCount(parsed.unreadCount);
+              } else if (isFresh && !incoming.seenByAdmin) {
+                setUnreadResponsesCount((c) => c + 1);
+              }
+              if (isFresh) {
+                triggerCreatorAlertForResponse(incoming);
+              }
+              void fetchAdminUsers(true);
+              void fetchAuditLogsData(true);
+              setLastSyncedAt(
+                new Date().toLocaleTimeString('en-IN', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  second: '2-digit',
+                  hour12: false,
+                })
+              );
+            } else if (parsed?.type === 'admin_sync') {
+              if (parsed.reason === 'chat') {
+                void fetchAllMessages();
+              } else if (parsed.reason === 'contact') {
+                void fetchIoisMonitorData();
+              } else if (parsed.reason === 'user_verified') {
+                void fetchAdminUsers(true);
+                void fetchAdminResponses(true, false);
+                void fetchAuditLogsData(true);
+              } else if (parsed.reason === 'settings') {
+                void api.getSettings().then((res) => {
+                  if (res?.success && res.settings) onUpdateSettings(res.settings);
+                });
+              }
+              setLastSyncedAt(
+                new Date().toLocaleTimeString('en-IN', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  second: '2-digit',
+                  hour12: false,
+                })
+              );
+            } else if (parsed?.type === 'test_alert') {
+              setTestAlertFeedback(
+                parsed.message || 'लाइव एडमिन अलर्ट चैनल सक्रिय है (WebSocket connected)!'
+              );
+            }
+          } catch {
+            // ignore malformed packet
+          }
+        };
+        ws.onclose = () => {
+          setAdminWsConnected(false);
+          scheduleReconnect();
+        };
+        ws.onerror = () => {
+          setAdminWsConnected(false);
+        };
+      } catch {
+        setAdminWsConnected(false);
+        scheduleReconnect();
+      }
+    };
+
+    const handleOnlineReconnect = () => {
+      if (!cancelled) {
+        attempt = 0;
+        connect();
+      }
+    };
+
+    connect();
+    window.addEventListener('online', handleOnlineReconnect);
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('online', handleOnlineReconnect);
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      setAdminWsConnected(false);
+      cleanupSocket();
     };
   }, [isOpen, isAuthenticated, backendStatus.apiBase]);
 
+  // Continuous live auto-refresh + instant sync on tab focus, visibility return & network reconnect
   useEffect(() => {
-    if (isOpen && isAuthenticated) {
-      fetchAllMessages();
-      fetchAuditLogsData(true);
-      void fetchAdminResponses(true, false);
-      const unsubscribeSync = subscribeCrossTabSync((reason) => {
-        if (reason === 'responses' || reason === 'storage') {
-          void fetchAdminResponses(true, true);
-        }
-        if (reason === 'users' || reason === 'storage') {
-          fetchAdminUsers(true);
-        }
-        if (reason === 'audit' || reason === 'storage') {
-          fetchAuditLogsData(true);
-        }
-        if (reason === 'messages' || reason === 'storage') {
-          fetchAllMessages();
-        }
-      });
-      const interval = setInterval(() => {
-        fetchAllMessages();
+    if (!isOpen || !isAuthenticated) return;
+
+    void runLiveAdminSync(true, false);
+
+    const unsubscribeSync = subscribeCrossTabSync((reason) => {
+      if (reason === 'responses' || reason === 'storage') {
         void fetchAdminResponses(true, true);
-        if (adminActiveTab === 'users' || adminActiveTab === 'sheets' || adminActiveTab === 'responses') {
-          fetchAdminUsers(true);
-        } else if (adminActiveTab === 'iois_monitor') {
-          fetchIoisMonitorData();
-        } else if (adminActiveTab === 'audit_logs') {
-          fetchAuditLogsData(true);
-        }
-      }, 6000);
-      return () => {
-        unsubscribeSync();
-        clearInterval(interval);
-      };
-    }
-  }, [isOpen, isAuthenticated, selectedChatUser, adminActiveTab]);
+      }
+      if (reason === 'users' || reason === 'storage') {
+        void fetchAdminUsers(true);
+      }
+      if (reason === 'audit' || reason === 'storage') {
+        void fetchAuditLogsData(true);
+      }
+      if (reason === 'messages' || reason === 'storage') {
+        void fetchAllMessages();
+      }
+    });
+
+    const handleInstantSync = () => {
+      if (document.visibilityState === 'visible') {
+        void runLiveAdminSync(true, true);
+      }
+    };
+    const handleOnline = () => {
+      void runLiveAdminSync(true, true);
+    };
+
+    document.addEventListener('visibilitychange', handleInstantSync);
+    window.addEventListener('focus', handleInstantSync);
+    window.addEventListener('online', handleOnline);
+
+    const pollMs = adminWsConnected ? 12000 : 5000;
+    const interval = autoSyncEnabled
+      ? setInterval(() => {
+          if (document.visibilityState === 'visible') {
+            void runLiveAdminSync(true, true);
+          }
+        }, pollMs)
+      : null;
+
+    return () => {
+      unsubscribeSync();
+      document.removeEventListener('visibilitychange', handleInstantSync);
+      window.removeEventListener('focus', handleInstantSync);
+      window.removeEventListener('online', handleOnline);
+      if (interval) clearInterval(interval);
+    };
+  }, [isOpen, isAuthenticated, selectedChatUser, adminActiveTab, autoSyncEnabled, adminWsConnected]);
 
   const refreshConnectionStatus = async () => {
     const status = await api.checkServerConnection();
@@ -1194,30 +1345,32 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-950/85 backdrop-blur-xs overflow-y-auto">
-      <div className="bg-white rounded-3xl shadow-2xl max-w-5xl w-full my-auto overflow-hidden flex flex-col border border-slate-300 max-h-[94vh] animate-in fade-in">
-        {/* Admin Header */}
-        <div className="bg-gradient-to-r from-slate-900 via-blue-950 to-slate-900 px-5 py-4 text-white flex items-center justify-between shrink-0 border-b border-white/10">
-          <div className="flex items-center gap-3">
-            <EmoLogo variant="badge" size={36} />
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="font-black text-base sm:text-lg leading-tight text-white flex items-center gap-1.5">
-                  <span className="rainbow-text">EmoneyO</span>
-                  <span>कंट्रोल पैनल (Control Panel)</span>
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-3 md:p-4 bg-slate-950/85 backdrop-blur-xs">
+      <div className="bg-white rounded-none sm:rounded-3xl shadow-2xl max-w-6xl w-full h-[100dvh] sm:h-auto sm:max-h-[93dvh] overflow-hidden flex flex-col border-0 sm:border sm:border-slate-300 animate-in fade-in">
+        {/* Admin Header (Compact & crisp on 320px-420px phones) */}
+        <div className="bg-gradient-to-r from-slate-900 via-blue-950 to-slate-900 px-3 sm:px-5 py-2.5 sm:py-3.5 text-white flex items-center justify-between gap-2 shrink-0 border-b border-white/10">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+            <EmoLogo variant="badge" size={32} className="shrink-0" />
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+                <h2 className="font-black text-sm sm:text-lg leading-tight text-white flex items-center gap-1.5 min-w-0">
+                  <span className="rainbow-text shrink-0">EmoneyO</span>
+                  <span className="truncate">कंट्रोल पैनल</span>
                 </h2>
-                <span className="bg-red-500 text-white font-extrabold text-[10px] px-2 py-0.5 rounded-full uppercase tracking-wider">
+                <span className="hidden sm:inline-flex bg-red-500 text-white font-extrabold text-[10px] px-2 py-0.5 rounded-full uppercase tracking-wider shrink-0">
                   MASTER CONTROL
                 </span>
               </div>
-              <p className="text-[11px] text-slate-400 font-medium">
-                वेबसाइट डिज़ाइन, सदस्य सत्यापन, 360° ऑडिट एवं संपूर्ण प्लेटफॉर्म नियंत्रण
+              <p className="text-[10px] sm:text-[11px] text-slate-300 font-medium truncate">
+                सदस्य सत्यापन, ऑटो लाइव सिंक व संपूर्ण नियंत्रण
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-1.5 rounded-full hover:bg-white/20 transition-colors text-white"
+            aria-label="एडमिन पैनल बंद करें"
+            className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-full bg-white/10 hover:bg-white/20 transition-colors text-white shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
@@ -1387,21 +1540,22 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
             )}
 
-            {/* Admin Tabs */}
-            <div className="bg-slate-100 border-b border-slate-200 px-4 py-2.5 flex items-center justify-between gap-2 overflow-x-auto shrink-0">
-              <div className="flex items-center gap-2 shrink-0">
+            {/* Admin Tabs Ribbon + Pinned Auto-Sync / Refresh Controls */}
+            <div className="bg-slate-100 border-b border-slate-200 px-2.5 sm:px-4 py-2 flex items-center justify-between gap-2 shrink-0 min-w-0">
+              <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto scrollbar-none min-w-0 flex-1 py-0.5">
                 <button
+                  type="button"
                   onClick={() => {
                     setAdminActiveTab('responses');
                     void fetchAdminResponses(true, false);
                   }}
-                  className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-extrabold whitespace-nowrap shrink-0 tabular-nums transition-all ${
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-extrabold whitespace-nowrap shrink-0 tabular-nums transition-all ${
                     adminActiveTab === 'responses'
                       ? 'bg-blue-600 text-white shadow-xs'
                       : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
                   }`}
                 >
-                  <Inbox className="w-3.5 h-3.5" />
+                  <Inbox className="w-3.5 h-3.5 shrink-0" />
                   <span>रिस्पॉन्स ({formResponses.length})</span>
                   {unreadResponsesCount > 0 && (
                     <span className="bg-rose-500 text-white text-[10px] px-1.5 py-0.5 rounded-full font-black leading-none">
@@ -1410,65 +1564,70 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   )}
                 </button>
                 <button
+                  type="button"
                   onClick={() => setAdminActiveTab('users')}
-                  className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-extrabold whitespace-nowrap shrink-0 tabular-nums transition-all ${
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-extrabold whitespace-nowrap shrink-0 tabular-nums transition-all ${
                     adminActiveTab === 'users'
                       ? 'bg-blue-600 text-white shadow-xs'
                       : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
                   }`}
                 >
-                  <Users className="w-3.5 h-3.5" />
-                  <span>सदस्य सत्यापन ({users.length})</span>
+                  <Users className="w-3.5 h-3.5 shrink-0" />
+                  <span>सदस्य ({users.length})</span>
                 </button>
                 <button
+                  type="button"
                   onClick={() => {
                     setAdminActiveTab('sheets');
-                    fetchAdminUsers(true);
+                    void fetchAdminUsers(true);
                   }}
-                  className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-extrabold whitespace-nowrap shrink-0 tabular-nums transition-all ${
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-extrabold whitespace-nowrap shrink-0 tabular-nums transition-all ${
                     adminActiveTab === 'sheets'
                       ? 'bg-emerald-600 text-white shadow-xs'
                       : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
                   }`}
                 >
-                  <FileSpreadsheet className="w-3.5 h-3.5" />
-                  <span>लाइव मेंबर शीट ({users.length})</span>
+                  <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
+                  <span>शीट ({users.length})</span>
                 </button>
                 <button
+                  type="button"
                   onClick={() => {
                     setAdminActiveTab('audit_logs');
-                    fetchAuditLogsData();
+                    void fetchAuditLogsData();
                   }}
-                  className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-extrabold whitespace-nowrap shrink-0 tabular-nums transition-all ${
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-extrabold whitespace-nowrap shrink-0 tabular-nums transition-all ${
                     adminActiveTab === 'audit_logs'
                       ? 'bg-amber-600 text-white shadow-xs'
                       : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
                   }`}
                 >
-                  <History className="w-3.5 h-3.5" />
-                  <span>Audit Logs ({auditLogs.length})</span>
+                  <History className="w-3.5 h-3.5 shrink-0" />
+                  <span>ऑडिट ({auditLogs.length})</span>
                 </button>
                 <button
+                  type="button"
                   onClick={() => setAdminActiveTab('settings')}
-                  className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-extrabold whitespace-nowrap shrink-0 transition-all ${
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-extrabold whitespace-nowrap shrink-0 transition-all ${
                     adminActiveTab === 'settings'
                       ? 'bg-blue-600 text-white shadow-xs'
                       : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
                   }`}
                 >
-                  <Settings className="w-3.5 h-3.5" />
-                  <span>प्लेटफॉर्म CMS</span>
+                  <Settings className="w-3.5 h-3.5 shrink-0" />
+                  <span>CMS</span>
                 </button>
                 <button
+                  type="button"
                   onClick={() => setAdminActiveTab('broadcast')}
-                  className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-extrabold whitespace-nowrap shrink-0 transition-all ${
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-extrabold whitespace-nowrap shrink-0 transition-all ${
                     adminActiveTab === 'broadcast'
                       ? 'bg-blue-600 text-white shadow-xs'
                       : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
                   }`}
                 >
-                  <MessageSquare className="w-3.5 h-3.5" />
-                  <span>यूजर चैट</span>
+                  <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                  <span>चैट</span>
                   {adminTotalUnread > 0 && (
                     <span className="bg-rose-500 text-white text-[10px] px-1.5 py-0.5 rounded-full font-black leading-none">
                       {adminTotalUnread}
@@ -1476,80 +1635,98 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   )}
                 </button>
                 <button
+                  type="button"
                   onClick={() => {
                     setAdminActiveTab('iois_monitor');
-                    fetchIoisMonitorData();
+                    void fetchIoisMonitorData();
                   }}
-                  className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-extrabold whitespace-nowrap shrink-0 transition-all ${
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-extrabold whitespace-nowrap shrink-0 transition-all ${
                     adminActiveTab === 'iois_monitor'
                       ? 'bg-indigo-600 text-white shadow-xs'
                       : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
                   }`}
                 >
-                  <Shield className="w-3.5 h-3.5" />
-                  <span>IOIS ऑडिट</span>
+                  <Shield className="w-3.5 h-3.5 shrink-0" />
+                  <span>IOIS</span>
                 </button>
               </div>
 
-              <button
-                onClick={() => {
-                  fetchAdminUsers();
-                  void fetchAdminResponses(false, false);
-                  fetchAllMessages();
-                  fetchAuditLogsData(true);
-                  refreshConnectionStatus();
-                  if (adminActiveTab === 'iois_monitor') fetchIoisMonitorData();
-                }}
-                title="रिफ्रेश"
-                className="p-1.5 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 text-slate-700 shrink-0"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0 pl-1 border-l border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setAutoSyncEnabled((v) => !v)}
+                  title={autoSyncEnabled ? 'ऑटो लाइव सिंक चालू है (बंद करने हेतु दबाएं)' : 'ऑटो लाइव सिंक बंद है (चालू करने हेतु दबाएं)'}
+                  className={`hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[10px] font-black border whitespace-nowrap transition-all ${
+                    autoSyncEnabled
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : 'bg-white text-slate-500 border-slate-300'
+                  }`}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      autoSyncEnabled ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
+                    }`}
+                  />
+                  <span>{autoSyncEnabled ? 'AUTO LIVE' : 'AUTO OFF'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void runLiveAdminSync(false, false, adminActiveTab === 'iois_monitor')}
+                  title="अभी सभी डेटा सिंक करें"
+                  className="p-1.5 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 text-slate-700 shrink-0 active:scale-95"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isAutoSyncing ? 'animate-spin text-blue-600' : ''}`} />
+                </button>
+              </div>
             </div>
 
-            {/* Live Connection Status + Cross-Site Sync & JSON Backup Utility Bar */}
-            <div className="bg-gradient-to-r from-indigo-950 via-slate-900 to-blue-950 text-white px-4 py-2.5 border-b border-slate-800 shrink-0 space-y-1.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
+            {/* Compact Collapsible Connection & Backup Bar (saves vertical space on phones) */}
+            <div className="bg-slate-900 text-white px-3 sm:px-4 py-1.5 sm:py-2 border-b border-slate-800 shrink-0 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
                   {backendStatus.connected ? (
-                    <Server className="w-4 h-4 shrink-0 text-emerald-400" />
+                    <Server className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
                   ) : (
-                    <WifiOff className="w-4 h-4 shrink-0 text-amber-400" />
+                    <WifiOff className="w-3.5 h-3.5 shrink-0 text-amber-400" />
                   )}
-                  <div className="text-[11px] leading-tight">
+                  <p className="text-[11px] leading-tight truncate">
                     {backendStatus.connected ? (
-                      <>
-                        <span className="font-black text-emerald-300">
-                          ✅ लाइव सेंट्रल सर्वर जुड़ा है (Zero Delete Lock Active)
-                        </span>
-                        <span className="text-slate-300 ml-1.5 hidden sm:inline">
-                          • सर्वर वॉल्ट सक्रिय ({backendStatus.hostLabel || 'Live Server'})
-                        </span>
-                      </>
+                      <span className="font-bold text-emerald-300">
+                        लाइव API सक्रिय{adminWsConnected ? ' · Realtime' : ''}
+                      </span>
                     ) : (
-                      <>
-                        <span className="font-black text-amber-300">
-                          ⚠️ स्टैटिक होस्ट मोड (केवल इसी ब्राउज़र में सेव)
-                        </span>
-                        <span className="text-slate-300 ml-1.5 block sm:inline">
-                          • GitHub Pages पर बिना बैकएंड डेटा अलग रहता है — सिंक कोड / JSON से दूसरे डिवाइस/AI Studio में तुरंत ट्रांसफर करें
-                        </span>
-                      </>
+                      <span className="font-bold text-amber-300">
+                        लोकल मोड (बैकएंड जोड़ें)
+                      </span>
                     )}
-                  </div>
+                    {lastSyncedAt && (
+                      <span className="text-slate-400 ml-1.5 font-mono text-[10px]">
+                        · {lastSyncedAt}
+                      </span>
+                    )}
+                  </p>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                {/* Mobile toggle for backup/sync buttons */}
+                <button
+                  type="button"
+                  onClick={() => setMobileSyncBarOpen((v) => !v)}
+                  className="md:hidden inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[10.5px] font-bold text-white border border-white/15 shrink-0"
+                >
+                  <span>बैकअप / सिंक</span>
+                  {mobileSyncBarOpen ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                </button>
+
+                {/* Desktop inline sync buttons */}
+                <div className="hidden md:flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
                     onClick={handleOpenCopySyncCode}
-                    className="px-2.5 py-1 bg-amber-400/20 hover:bg-amber-400/30 text-amber-200 font-black text-[11px] rounded-lg flex items-center gap-1 border border-amber-400/40"
-                    title="सभी यूज़र्स को AI Studio या दूसरे ब्राउज़र में ले जाने के लिए 1-क्लिक सिंक कोड कॉपी करें"
+                    className="px-2.5 py-1 bg-amber-400/20 hover:bg-amber-400/30 text-amber-200 font-bold text-[11px] rounded-lg flex items-center gap-1 border border-amber-400/40"
                   >
                     <Copy className="w-3 h-3 text-amber-300" />
-                    <span>सिंक कोड कॉपी</span>
+                    <span>सिंक कॉपी</span>
                   </button>
-
                   <button
                     type="button"
                     onClick={() => {
@@ -1557,42 +1734,97 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       setSyncCodeText('');
                       setSyncModalMode('import');
                     }}
-                    className="px-2.5 py-1 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 font-black text-[11px] rounded-lg flex items-center gap-1 border border-emerald-400/40"
-                    title="दूसरे ब्राउज़र या GitHub Pages से कॉपी किया सिंक कोड पेस्ट करके मर्ज करें"
+                    className="px-2.5 py-1 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 font-bold text-[11px] rounded-lg flex items-center gap-1 border border-emerald-400/40"
                   >
                     <ClipboardPaste className="w-3 h-3 text-emerald-300" />
-                    <span>सिंक कोड पेस्ट</span>
+                    <span>सिंक पेस्ट</span>
                   </button>
-
                   <button
                     type="button"
                     onClick={handleDownloadJsonBackup}
                     className="px-2.5 py-1 bg-white/10 hover:bg-white/20 text-white font-bold text-[11px] rounded-lg flex items-center gap-1 border border-white/15"
-                    title="पूरे डेटा का JSON बैकअप डाउनलोड करें"
                   >
                     <Download className="w-3 h-3 text-cyan-300" />
                     <span>JSON बैकअप</span>
                   </button>
-
                   <button
                     type="button"
                     onClick={() => backupJsonInputRef.current?.click()}
                     disabled={isSyncingBackup}
                     className="px-2.5 py-1 bg-white/10 hover:bg-white/20 text-white font-bold text-[11px] rounded-lg flex items-center gap-1 border border-white/15 disabled:opacity-50"
-                    title="पुराना JSON बैकअप मर्ज व रीस्टोर करें"
                   >
                     <Upload className="w-3 h-3 text-amber-300" />
-                    <span>{isSyncingBackup ? 'रीस्टोर हो रहा...' : 'रीस्टोर'}</span>
+                    <span>{isSyncingBackup ? 'रीस्टोर...' : 'रीस्टोर'}</span>
                   </button>
-                  <input
-                    ref={backupJsonInputRef}
-                    type="file"
-                    accept=".json,application/json"
-                    className="hidden"
-                    onChange={handleUploadJsonBackup}
-                  />
                 </div>
               </div>
+
+              {/* Expanded mobile sync/backup drawer */}
+              {mobileSyncBarOpen && (
+                <div className="md:hidden grid grid-cols-2 gap-1.5 pt-1.5 border-t border-white/10">
+                  <button
+                    type="button"
+                    onClick={handleOpenCopySyncCode}
+                    className="px-2.5 py-1.5 bg-amber-400/20 text-amber-200 font-bold text-[11px] rounded-lg flex items-center justify-center gap-1 border border-amber-400/40"
+                  >
+                    <Copy className="w-3 h-3 text-amber-300" />
+                    <span>सिंक कॉपी</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBackupErr('');
+                      setSyncCodeText('');
+                      setSyncModalMode('import');
+                    }}
+                    className="px-2.5 py-1.5 bg-emerald-500/20 text-emerald-200 font-bold text-[11px] rounded-lg flex items-center justify-center gap-1 border border-emerald-400/40"
+                  >
+                    <ClipboardPaste className="w-3 h-3 text-emerald-300" />
+                    <span>सिंक पेस्ट</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadJsonBackup}
+                    className="px-2.5 py-1.5 bg-white/10 text-white font-bold text-[11px] rounded-lg flex items-center justify-center gap-1 border border-white/15"
+                  >
+                    <Download className="w-3 h-3 text-cyan-300" />
+                    <span>JSON बैकअप</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => backupJsonInputRef.current?.click()}
+                    disabled={isSyncingBackup}
+                    className="px-2.5 py-1.5 bg-white/10 text-white font-bold text-[11px] rounded-lg flex items-center justify-center gap-1 border border-white/15 disabled:opacity-50"
+                  >
+                    <Upload className="w-3 h-3 text-amber-300" />
+                    <span>{isSyncingBackup ? 'रीस्टोर...' : 'रीस्टोर'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAutoSyncEnabled((v) => !v)}
+                    className={`col-span-2 px-2.5 py-1.5 rounded-lg text-[11px] font-bold border flex items-center justify-center gap-1.5 ${
+                      autoSyncEnabled
+                        ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/40'
+                        : 'bg-white/10 text-slate-300 border-white/15'
+                    }`}
+                  >
+                    <span
+                      className={`w-2 h-2 rounded-full ${
+                        autoSyncEnabled ? 'bg-emerald-400 animate-pulse' : 'bg-slate-400'
+                      }`}
+                    />
+                    <span>ऑटो-रिफ्रेश सिंक: {autoSyncEnabled ? 'चालू (ON)' : 'बंद (OFF)'}</span>
+                  </button>
+                </div>
+              )}
+
+              <input
+                ref={backupJsonInputRef}
+                type="file"
+                accept=".json,application/json"
+                className="hidden"
+                onChange={handleUploadJsonBackup}
+              />
 
               {backupMsg && (
                 <p className="text-[11px] font-bold text-emerald-300">{backupMsg}</p>
@@ -1604,7 +1836,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
             {/* TAB 0 (DEFAULT): GOOGLE-FORM-STYLE PERMANENT RESPONSES INBOX */}
             {adminActiveTab === 'responses' && (
-              <div className="flex-1 overflow-y-auto p-4 bg-slate-50">
+              <div className="flex-1 overflow-y-auto p-2.5 sm:p-4 bg-slate-50">
                 <AdminResponsesView
                   responses={formResponses}
                   users={users}
@@ -1655,58 +1887,59 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
             )}
 
-            {/* TAB 1: USERS LIST & VERIFICATION */}
+            {/* TAB 1: USERS LIST & VERIFICATION (Responsive Mobile Cards + Desktop Table) */}
             {adminActiveTab === 'users' && (
-              <div className="flex-1 flex flex-col p-4 overflow-hidden">
+              <div className="flex-1 flex flex-col p-2.5 sm:p-4 overflow-hidden bg-slate-50">
                 {/* Search & Filter Toolbar */}
-                <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 mb-3 shrink-0">
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 mb-3 shrink-0">
                   {/* Status Filter Badges */}
-                  <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
+                  <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none pb-0.5">
                     <button
+                      type="button"
                       onClick={() => setFilterStatus('all')}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition-all ${
                         filterStatus === 'all'
                           ? 'bg-slate-800 text-white'
-                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                          : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
                       }`}
                     >
                       सभी ({users.length})
                     </button>
                     <button
+                      type="button"
                       onClick={() => setFilterStatus('pending')}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1 ${
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition-all flex items-center gap-1 ${
                         filterStatus === 'pending'
                           ? 'bg-amber-500 text-white'
-                          : 'bg-amber-50 text-amber-700 hover:bg-amber-100'
+                          : 'bg-amber-50 border border-amber-200 text-amber-800 hover:bg-amber-100'
                       }`}
                     >
                       <Clock className="w-3 h-3" />
-                      पेंडिंग (
-                      {users.filter((u) => u.verificationStatus === 'pending').length})
+                      पेंडिंग ({users.filter((u) => u.verificationStatus === 'pending').length})
                     </button>
                     <button
+                      type="button"
                       onClick={() => setFilterStatus('approved')}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1 ${
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition-all flex items-center gap-1 ${
                         filterStatus === 'approved'
                           ? 'bg-emerald-600 text-white'
-                          : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                          : 'bg-emerald-50 border border-emerald-200 text-emerald-800 hover:bg-emerald-100'
                       }`}
                     >
                       <CheckCircle2 className="w-3 h-3" />
-                      वेरिफाइड (
-                      {users.filter((u) => u.verificationStatus === 'approved').length})
+                      वेरिफाइड ({users.filter((u) => u.verificationStatus === 'approved').length})
                     </button>
                     <button
+                      type="button"
                       onClick={() => setFilterStatus('rejected')}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1 ${
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition-all flex items-center gap-1 ${
                         filterStatus === 'rejected'
                           ? 'bg-rose-600 text-white'
-                          : 'bg-rose-50 text-rose-700 hover:bg-rose-100'
+                          : 'bg-rose-50 border border-rose-200 text-rose-800 hover:bg-rose-100'
                       }`}
                     >
                       <XCircle className="w-3 h-3" />
-                      रिजेक्टेड (
-                      {users.filter((u) => u.verificationStatus === 'rejected').length})
+                      रिजेक्टेड ({users.filter((u) => u.verificationStatus === 'rejected').length})
                     </button>
                   </div>
 
@@ -1715,16 +1948,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                     <input
                       type="text"
-                      placeholder="आईडी, नाम या मोबाइल खोजें..."
+                      placeholder="आईडी, नाम, फोन या UTR खोजें..."
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-slate-300 text-xs font-semibold focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                      className="w-full pl-8 pr-3 py-2 sm:py-1.5 bg-white rounded-xl border border-slate-300 text-xs font-semibold focus:outline-hidden focus:ring-2 focus:ring-blue-500"
                     />
                   </div>
                 </div>
 
-                {/* Users Table */}
-                <div className="flex-1 overflow-y-auto border border-slate-200 rounded-2xl">
+                {/* Users List Container */}
+                <div className="flex-1 overflow-y-auto overflow-x-auto bg-white border border-slate-200 rounded-2xl">
                   {isLoadingUsers ? (
                     <div className="py-12 text-center text-xs text-slate-500 font-semibold">
                       यूजर डेटा लोड हो रहा है...
@@ -1734,7 +1967,113 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       कोई यूजर नहीं मिला।
                     </div>
                   ) : (
-                    <table className="w-full text-left text-xs">
+                    <>
+                    {/* Mobile-Optimized Card Stack (<768px) */}
+                    <div className="md:hidden divide-y divide-slate-200">
+                      {filteredUsers.map((u) => (
+                        <div key={`m-${u.memberId}`} className="p-3.5 space-y-2.5 text-left">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <div className="w-9 h-9 rounded-full bg-slate-200 overflow-hidden shrink-0 flex items-center justify-center font-black text-slate-700 text-sm">
+                                {u.profilePic ? (
+                                  <img src={u.profilePic} alt="" className="w-full h-full object-cover" />
+                                ) : (
+                                  u.name.charAt(0)
+                                )}
+                              </div>
+                              <div className="min-w-0">
+                                <p className="font-black text-sm text-slate-900 truncate">{u.name}</p>
+                                <p className="font-mono text-[11px] text-blue-700 font-extrabold">{u.memberId}</p>
+                                <p className="text-[11px] text-slate-600 font-medium">{u.phone}</p>
+                              </div>
+                            </div>
+                            <span
+                              className={`text-[10px] font-black px-2 py-0.5 rounded-full uppercase shrink-0 ${
+                                u.verificationStatus === 'approved'
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : u.verificationStatus === 'rejected'
+                                  ? 'bg-rose-100 text-rose-800'
+                                  : 'bg-amber-100 text-amber-800'
+                              }`}
+                            >
+                              {u.verificationStatus === 'approved'
+                                ? 'VERIFIED'
+                                : u.verificationStatus === 'rejected'
+                                ? 'REJECTED'
+                                : 'PENDING'}
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2 bg-slate-50 rounded-xl p-2.5 border border-slate-100 text-[11px]">
+                            <div className="min-w-0">
+                              <span className="text-slate-500 block text-[10px] font-bold">प्लान / राशि</span>
+                              <span className="font-black text-slate-900 tabular-nums">₹{u.planAmount}</span>
+                              <span className="block text-[10px] text-slate-600 truncate">{u.planName}</span>
+                            </div>
+                            <div className="min-w-0">
+                              <span className="text-slate-500 block text-[10px] font-bold">स्पॉन्सर</span>
+                              <span className="font-mono font-bold text-slate-900 block truncate">{u.sponsorId}</span>
+                              <span className="block text-[10px] text-slate-600 truncate">{u.sponsorName}</span>
+                            </div>
+                            <div className="col-span-2 min-w-0 pt-1 border-t border-slate-200/70 flex flex-wrap items-center justify-between gap-1.5">
+                              <span className="font-mono text-[11px] font-semibold text-slate-800 break-all">
+                                UPI: {u.paymentAddress} ({u.accountHolderType === 'parent' ? 'माता-पिता' : 'स्वयं'})
+                              </span>
+                              {u.utrNumber && (
+                                <span className="font-mono text-[10px] font-black bg-indigo-50 text-indigo-800 border border-indigo-200 px-1.5 py-0.5 rounded">
+                                  UTR: {u.utrNumber}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {u.paymentScreenshot ? (
+                              <button
+                                type="button"
+                                onClick={() => setViewScreenshotUrl(u.paymentScreenshot!)}
+                                className="px-2.5 py-2 text-[11px] font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-xl border border-blue-200 flex items-center gap-1"
+                              >
+                                <ImageIcon className="w-3.5 h-3.5" />
+                                <span>स्क्रीनशॉट</span>
+                              </button>
+                            ) : (
+                              <span className="text-[10.5px] text-rose-600 font-bold px-2">प्रूफ नहीं</span>
+                            )}
+                            {u.verificationStatus !== 'approved' && (
+                              <button
+                                type="button"
+                                onClick={() => handleVerifyUser(u.memberId, 'approve')}
+                                className="flex-1 min-w-[82px] py-2 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-[11px] rounded-xl flex items-center justify-center gap-1 active:scale-95"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                <span>Approve</span>
+                              </button>
+                            )}
+                            {u.verificationStatus !== 'rejected' && (
+                              <button
+                                type="button"
+                                onClick={() => setRejectingUser(u)}
+                                className="flex-1 min-w-[78px] py-2 px-2.5 bg-rose-600 hover:bg-rose-700 text-white font-black text-[11px] rounded-xl flex items-center justify-center gap-1 active:scale-95"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                                <span>Reject</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleOpen360Audit(u.memberId)}
+                              className="px-3 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold text-[11px] rounded-xl active:scale-95"
+                            >
+                              360° ऑडिट
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Desktop Table (>=768px) */}
+                    <table className="hidden md:table w-full min-w-[780px] text-left text-xs">
                       <thead className="bg-slate-50 sticky top-0 border-b border-slate-200 text-slate-600 uppercase font-black text-[10px]">
                         <tr>
                           <th className="py-2.5 px-3">यूजर व आईडी</th>
@@ -1859,6 +2198,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         ))}
                       </tbody>
                     </table>
+                    </>
                   )}
                 </div>
               </div>
@@ -1866,7 +2206,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
             {/* TAB 2: SYSTEM CMS & HELPLINE SETTINGS */}
             {adminActiveTab === 'settings' && (
-              <div className="flex-1 p-5 overflow-y-auto space-y-4">
+              <div className="flex-1 p-3 sm:p-5 overflow-y-auto space-y-4">
                 {settingsSuccess && (
                   <div className="p-3 bg-emerald-50 border border-emerald-300 rounded-2xl flex items-center gap-2 text-emerald-800 text-xs font-bold">
                     <CheckCircle2 className="w-4 h-4 text-emerald-600" />
@@ -3307,15 +3647,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
             {/* TAB 5: BUILT-IN LIVE MEMBER SHEET (NO GOOGLE SIGN-IN REQUIRED) */}
             {adminActiveTab === 'sheets' && (
-              <div className="flex-1 flex flex-col p-4 overflow-hidden bg-slate-50 space-y-3">
-                <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-3 shrink-0">
-                  <div className="space-y-0.5">
-                    <div className="flex items-center gap-2">
-                      <FileSpreadsheet className="w-5 h-5 text-emerald-600" />
+              <div className="flex-1 flex flex-col p-2.5 sm:p-4 overflow-hidden bg-slate-50 space-y-3">
+                <div className="bg-white p-3 sm:p-3.5 rounded-2xl border border-slate-200 shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-3 shrink-0">
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <FileSpreadsheet className="w-5 h-5 text-emerald-600 shrink-0" />
                       <h3 className="font-black text-sm text-slate-900">
-                        ऑटोमेटेड लाइव रजिस्ट्रेशन शीट (Built-in Secure Sheet)
+                        ऑटोमेटेड लाइव रजिस्ट्रेशन शीट
                       </h3>
-                      <span className="text-[10px] font-mono font-bold bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded-full border border-emerald-200">
+                      <span className="text-[10px] font-mono font-bold bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded-full border border-emerald-200 whitespace-nowrap">
                         Auto-Synced • {users.length} Members
                       </span>
                     </div>
@@ -3675,8 +4015,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       {/* 360° USER AUDIT INSPECTOR MODAL */}
       {inspectModalOpen && selectedUserAudit && (
         <div className="fixed inset-0 z-60 flex items-center justify-center p-2 sm:p-4 bg-slate-950/80 backdrop-blur-xs">
-          <div className="bg-white rounded-3xl shadow-2xl max-w-2xl w-full overflow-hidden flex flex-col border border-slate-300 max-h-[90vh] animate-in zoom-in-95">
-            <div className="bg-slate-900 px-5 py-3.5 text-white flex items-center justify-between shrink-0">
+          <div className="bg-white rounded-2xl sm:rounded-3xl shadow-2xl max-w-2xl w-full overflow-hidden flex flex-col border border-slate-300 max-h-[94dvh] animate-in zoom-in-95">
+            <div className="bg-slate-900 px-4 sm:px-5 py-3 text-white flex items-center justify-between gap-2 shrink-0">
               <div className="flex items-center gap-2">
                 <FileText className="w-4 h-4 text-amber-300" />
                 <h3 className="font-black text-sm sm:text-base">

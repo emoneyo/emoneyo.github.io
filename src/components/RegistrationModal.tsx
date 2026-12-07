@@ -600,10 +600,10 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-900/75 backdrop-blur-xs overflow-y-auto">
-      <div className="bg-slate-50 rounded-2xl shadow-2xl max-w-xl w-full my-auto overflow-hidden flex flex-col border border-slate-200 border-t-4 border-t-blue-600 animate-in fade-in duration-200 max-h-[92vh]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-4 bg-slate-900/75 backdrop-blur-xs overflow-y-auto">
+      <div className="bg-slate-50 rounded-none sm:rounded-2xl shadow-2xl max-w-xl w-full h-[100dvh] sm:h-auto sm:my-auto overflow-hidden flex flex-col border-0 sm:border border-slate-200 border-t-4 border-t-blue-600 animate-in fade-in duration-200 sm:max-h-[92dvh]">
         {/* Crisp Google-Form-Style Header */}
-        <div className="bg-white px-5 py-4 border-b border-slate-200 flex items-start justify-between gap-3 shrink-0">
+        <div className="bg-white px-3.5 sm:px-5 py-3 sm:py-4 border-b border-slate-200 flex items-start justify-between gap-2.5 sm:gap-3 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <EmoLogo variant="badge" size={40} />
             <div className="min-w-0">

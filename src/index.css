@@ -11,6 +11,19 @@
     -webkit-tap-highlight-color: transparent;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  #root {
+    overflow-x: clip;
+    max-width: 100%;
+    min-height: 100dvh;
+  }
+
+  img,
+  video,
+  canvas {
+    max-width: 100%;
   }
 
   * {

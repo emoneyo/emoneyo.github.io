@@ -46,14 +46,14 @@ export const FooterNav: React.FC<FooterNavProps> = ({
           target="_blank"
           rel="noreferrer"
           title="टेलीग्राम सहायता समूह"
-          className="fixed bottom-18 right-3.5 z-40 bg-sky-500 hover:bg-sky-600 text-white p-3 rounded-full shadow-lg shadow-sky-500/40 flex items-center justify-center transition-all active:scale-90 hover:scale-105"
+          className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] right-3.5 z-40 bg-sky-500 hover:bg-sky-600 text-white p-3 rounded-full shadow-lg shadow-sky-500/40 flex items-center justify-center transition-all active:scale-90 hover:scale-105"
         >
           <Send className="w-5 h-5" />
         </a>
       )}
 
       {/* Locked Bottom Navigation Bar */}
-      <nav className="fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 shadow-2xl h-15 select-none">
+      <nav className="fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 shadow-2xl min-h-[60px] h-auto pt-1 pb-[max(0.25rem,env(safe-area-inset-bottom))] select-none">
         <div className="max-w-lg mx-auto h-full px-1 sm:px-2 flex items-center justify-around">
           {/* 1. Home */}
           <button

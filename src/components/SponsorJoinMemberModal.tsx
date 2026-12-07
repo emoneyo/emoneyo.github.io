@@ -184,8 +184,8 @@ export const SponsorJoinMemberModal: React.FC<SponsorJoinMemberModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-950/80 backdrop-blur-xs overflow-y-auto">
-      <div className="bg-white rounded-3xl shadow-2xl max-w-lg w-full my-auto overflow-hidden flex flex-col border border-slate-200 max-h-[92vh]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-4 bg-slate-950/80 backdrop-blur-xs overflow-y-auto">
+      <div className="bg-white rounded-none sm:rounded-3xl shadow-2xl max-w-lg w-full h-[100dvh] sm:h-auto sm:my-auto overflow-hidden flex flex-col border-0 sm:border border-slate-200 sm:max-h-[92dvh]">
         {/* Header */}
         <div className="bg-gradient-to-r from-emerald-700 via-teal-700 to-blue-800 px-4 sm:px-5 py-3.5 text-white flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2 min-w-0">

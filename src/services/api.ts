@@ -860,6 +860,9 @@ export function sanitizeBaseUrl(rawUrl: string): string {
   }
 }
 
+let runtimeConfigApiBase = '';
+let runtimeConfigLoaded = false;
+
 export function getRemoteApiBaseUrl(): string {
   try {
     const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(STORAGE_KEYS.REMOTE_API_URL) || '' : '';
@@ -871,7 +874,34 @@ export function getRemoteApiBaseUrl(): string {
     // ignore
   }
   const envUrl = (import.meta as any).env?.VITE_API_BASE_URL || '';
-  return sanitizeBaseUrl(envUrl);
+  const cleanEnv = sanitizeBaseUrl(envUrl);
+  if (cleanEnv) return cleanEnv;
+  return runtimeConfigApiBase;
+}
+
+export async function loadRuntimeApiConfig(): Promise<string> {
+  if (runtimeConfigLoaded || typeof window === 'undefined') {
+    return getRemoteApiBaseUrl();
+  }
+  runtimeConfigLoaded = true;
+  const existing = getRemoteApiBaseUrl();
+  if (existing || !isStaticHost) return existing;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    const res = await fetch('./api-config.json', { cache: 'no-store', signal: controller.signal });
+    clearTimeout(timer);
+    if (!res.ok) return '';
+    const json = await res.json();
+    const clean = sanitizeBaseUrl(json?.apiBaseUrl || '');
+    if (clean) {
+      runtimeConfigApiBase = clean;
+      return clean;
+    }
+  } catch {
+    // optional file unavailable or offline
+  }
+  return '';
 }
 
 export function setRemoteApiBaseUrl(url: string): string {
@@ -997,8 +1027,11 @@ async function sha256Hex(input: string): Promise<string> {
   return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
 }
 
-// Safe fetch: routes through configured central backend URL if set, auto-attaches admin Bearer token
+// Safe fetch: routes through configured central backend URL if set, auto-attaches admin Bearer token,
+// adds clean abort timeout, and performs 1 safe retry on transient 502/503/504 errors for idempotent GET requests.
 async function safeFetch(url: string, options?: RequestInit): Promise<any> {
+  const method = String(options?.method || 'GET').toUpperCase();
+  const maxAttempts = method === 'GET' ? 2 : 1;
   const headers = new Headers(options?.headers || undefined);
   if (url.startsWith('/api/admin/') && url !== '/api/admin/login' && !headers.has('Authorization')) {
     try {
@@ -1010,22 +1043,50 @@ async function safeFetch(url: string, options?: RequestInit): Promise<any> {
       // ignore storage restrictions
     }
   }
-  const res = await fetch(resolveApiUrl(url), { ...options, headers });
-  const contentType = res.headers.get('content-type') || '';
-  if (res.status === 401 && url.startsWith('/api/admin/') && url !== '/api/admin/login') {
+
+  let lastError: unknown = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const controller = options?.signal ? null : new AbortController();
+    const timeoutMs = method === 'GET' ? 16000 : 28000;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
     try {
-      sessionStorage.removeItem(STORAGE_KEYS.ADMIN_TOKEN);
-    } catch {
-      // ignore
+      const res = await fetch(resolveApiUrl(url), {
+        ...options,
+        headers,
+        signal: options?.signal || controller?.signal,
+      });
+      if (timer) clearTimeout(timer);
+
+      if (attempt < maxAttempts && (res.status === 502 || res.status === 503 || res.status === 504)) {
+        await new Promise((r) => setTimeout(r, 900));
+        continue;
+      }
+
+      const contentType = res.headers.get('content-type') || '';
+      if (res.status === 401 && url.startsWith('/api/admin/') && url !== '/api/admin/login') {
+        try {
+          sessionStorage.removeItem(STORAGE_KEYS.ADMIN_TOKEN);
+        } catch {
+          // ignore
+        }
+      }
+      if (contentType.includes('application/json')) {
+        return await res.json();
+      }
+      if (!res.ok || contentType.includes('text/html')) {
+        throw new Error(`Endpoint unavailable (${res.status})`);
+      }
+      return await res.json();
+    } catch (err) {
+      if (timer) clearTimeout(timer);
+      lastError = err;
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 800));
+        continue;
+      }
     }
   }
-  if (contentType.includes('application/json')) {
-    return await res.json();
-  }
-  if (!res.ok || contentType.includes('text/html')) {
-    throw new Error(`Endpoint unavailable (${res.status})`);
-  }
-  return await res.json();
+  throw lastError instanceof Error ? lastError : new Error('Network request failed');
 }
 
 export const api = {

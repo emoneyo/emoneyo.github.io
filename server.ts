@@ -4,7 +4,6 @@ import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { createServer as createViteServer } from 'vite';
 import { WebSocketServer, WebSocket } from 'ws';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -1290,6 +1289,8 @@ async function startServer() {
               totalResponses: (db.formResponses || []).length,
             })
           );
+        } else if (msg.type === 'ping') {
+          ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
         }
       } catch {
         // ignore invalid frames
@@ -1326,7 +1327,8 @@ async function startServer() {
       const isAllowed =
         allowedOrigins.has(origin) ||
         /^https:\/\/[a-z0-9-]+\.run\.app$/i.test(origin) ||
-        /^https:\/\/[a-z0-9-]+\.github\.io$/i.test(origin);
+        /^https:\/\/[a-z0-9-]+\.github\.io$/i.test(origin) ||
+        /^https:\/\/[a-z0-9-]+\.onrender\.com$/i.test(origin);
       if (isAllowed) {
         res.setHeader('Access-Control-Allow-Origin', origin);
         res.setHeader('Vary', 'Origin');
@@ -3325,6 +3327,7 @@ async function startServer() {
       };
       db.contactInquiries.unshift(inquiry);
       writeDb(db);
+      broadcastToAdminSockets({ type: 'admin_sync', reason: 'contact', id: inquiry.id });
       res.json({ success: true, inquiry });
     } catch (err: any) {
       res.status(500).json({ success: false, message: err.message });
@@ -3488,6 +3491,12 @@ async function startServer() {
       sendToMemberSockets(user.memberId, {
         type: 'verification_updated',
         user: sanitizeUser(user),
+      });
+      broadcastToAdminSockets({
+        type: 'admin_sync',
+        reason: 'user_verified',
+        memberId: user.memberId,
+        status: user.verificationStatus,
       });
 
       res.json({ success: true, message: `यूजर स्टेटस को ${action} किया गया।`, user: sanitizeUser(user) });
@@ -3679,6 +3688,7 @@ async function startServer() {
       };
       writeDb(db);
       const { adminPassword: _, ...safeSettings } = db.settings;
+      broadcastToAdminSockets({ type: 'admin_sync', reason: 'settings' });
       res.json({ success: true, message: 'सेटिंग्स सफलतापूर्वक सहेजी गईं!', settings: safeSettings });
     } catch (err: any) {
       res.status(500).json({ success: false, message: 'सेटिंग्स अपडेट में त्रुटि: ' + err.message });
@@ -4024,20 +4034,31 @@ async function startServer() {
       };
       db.messages.push(newMessage);
       writeDb(db);
+      broadcastToAdminSockets({
+        type: 'admin_sync',
+        reason: 'chat',
+        memberId: newMessage.memberId,
+      });
       res.json({ success: true, message: newMessage });
     } catch (err: any) {
       res.status(500).json({ success: false, message: 'मेसेज भेजने में त्रुटि: ' + err.message });
     }
   });
 
+  // Ensure unmatched /api/* endpoints return JSON 404 instead of SPA index.html
+  app.all('/api/*', (_req: Request, res: Response) => {
+    res.status(404).json({ success: false, message: 'API endpoint not found.' });
+  });
+
   const distDir = path.resolve(__dirname, 'dist');
   if (process.env.NODE_ENV === 'production' && fs.existsSync(path.join(distDir, 'index.html'))) {
-    app.use(express.static(distDir));
+    app.use(express.static(distDir, { maxAge: '1h' }));
     app.get('*', (_req: Request, res: Response) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {
-    // Vite development middleware
+    // Dynamic import so production runtime avoids loading Vite dev server in memory
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',

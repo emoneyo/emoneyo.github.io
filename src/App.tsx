@@ -52,6 +52,7 @@ import {
   api,
   resolveWebSocketUrl,
   initRemoteApiFromUrl,
+  loadRuntimeApiConfig,
   subscribeCrossTabSync,
 } from './services/api';
 
@@ -253,27 +254,51 @@ export default function App() {
 
   // Load public system settings and check URL referral params + active session on mount
   useEffect(() => {
+    let cancelled = false;
     initRemoteApiFromUrl();
-
-    api.getSettings()
-      .then((data) => {
-        if (data.success && data.settings) {
-          setSystemSettings((prev) => ({ ...prev, ...data.settings }));
-        }
-      })
-      .catch((err) => console.error('Error fetching settings:', err));
 
     const savedMemberId = localStorage.getItem('emo_active_member_id');
     const savedSessionId = localStorage.getItem('emo_active_session_id') || '';
-    const cachedUsers = api.getCachedLocalUsers();
 
-    const restore = async () => {
+    // Check for referral query param immediately: ?ref=EMO10RK01
+    const params = new URLSearchParams(window.location.search);
+    const refCode = params.get('ref');
+    if (refCode) {
+      const cleanRef = refCode.trim().toUpperCase();
+      setPreFilledSponsorId(cleanRef);
+      setArrivedSponsorId(cleanRef);
+      try {
+        localStorage.setItem('emo_referred_sponsor_id', cleanRef);
+      } catch {
+        // ignore storage quota errors
+      }
+      if (!savedMemberId) {
+        setRegisterModalOpen(true);
+      }
+    }
+
+    const bootstrap = async () => {
+      // Load ./api-config.json on static hosts (GitHub Pages) before first network call
+      await loadRuntimeApiConfig().catch(() => '');
+      if (cancelled) return;
+
+      api.getSettings()
+        .then((data) => {
+          if (!cancelled && data.success && data.settings) {
+            setSystemSettings((prev) => ({ ...prev, ...data.settings }));
+          }
+        })
+        .catch((err) => console.error('Error fetching settings:', err));
+
+      const cachedUsers = api.getCachedLocalUsers();
+
       // 1. Ensure any locally saved snapshots are safely preserved inside local users list
       api.ensureIncompleteUsersCached();
       let incompleteItems = api.getIncompleteRegistrations(savedMemberId || undefined);
 
       // 2. Check if live backend server is reachable and auto-sync silently
       const health = await api.checkServerConnection();
+      if (cancelled) return;
       if (health.connected) {
         if (cachedUsers.length > 0 && api.getAdminToken()) {
           await api.cloudMerge({ users: cachedUsers }).catch(() => {});
@@ -290,6 +315,7 @@ export default function App() {
       if (savedMemberId) {
         if (savedSessionId) {
           const check = await api.validateSession(savedMemberId, savedSessionId);
+          if (cancelled) return;
           if (check && check.valid === false && check.reason === 'new_device_login') {
             handleForceLoggedOut(check.message);
             return;
@@ -297,6 +323,7 @@ export default function App() {
         }
         try {
           const data = await api.getProfile(savedMemberId);
+          if (cancelled) return;
           if (data.success && data.user) {
             setCurrentUser(data.user);
             if (data.user.verificationStatus === 'rejected') {
@@ -326,6 +353,7 @@ export default function App() {
             }
           }
         } catch {
+          if (cancelled) return;
           // On network error keep user from cache & show retry sync prompt only if unsaved raw items remain
           const cachedMatch = cachedUsers.find(
             (u) => u.memberId.toUpperCase() === savedMemberId.toUpperCase()
@@ -344,27 +372,15 @@ export default function App() {
         setPendingSyncPrompt({ items: unsavedRawItems, cachedUser: null });
       }
     };
-    restore();
 
-    // Check for referral query param: ?ref=EMO10RK01 (persist for ID card auto-display + auto-open registration for guests)
-    const params = new URLSearchParams(window.location.search);
-    const refCode = params.get('ref');
-    if (refCode) {
-      const cleanRef = refCode.trim().toUpperCase();
-      setPreFilledSponsorId(cleanRef);
-      setArrivedSponsorId(cleanRef);
-      try {
-        localStorage.setItem('emo_referred_sponsor_id', cleanRef);
-      } catch {
-        // ignore storage quota errors
-      }
-      if (!savedMemberId) {
-        setRegisterModalOpen(true);
-      }
-    }
+    void bootstrap();
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  // Single-Active-Device Realtime WebSocket Push + 6s Polling Fallback
+  // Single-Active-Device Realtime WebSocket Push (Auto-Reconnect + Ping) & Polling Fallback
   useEffect(() => {
     if (!currentUser) return;
 
@@ -372,22 +388,60 @@ export default function App() {
     const sessionId = localStorage.getItem('emo_active_session_id') || currentUser.activeSessionId || '';
     const deviceId = localStorage.getItem('emo_device_id') || '';
 
+    let disposed = false;
     let ws: WebSocket | null = null;
-    try {
-      const wsUrl = resolveWebSocketUrl();
-      if (wsUrl) {
-        ws = new WebSocket(wsUrl);
-        ws.onopen = () => {
-          ws?.send(
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let pingTimer: ReturnType<typeof setInterval> | null = null;
+    let attempt = 0;
+
+    const clearPing = () => {
+      if (pingTimer) {
+        clearInterval(pingTimer);
+        pingTimer = null;
+      }
+    };
+
+    const scheduleReconnect = () => {
+      if (disposed || reconnectTimer) return;
+      const delays = [2000, 4000, 8000, 15000];
+      const delay = delays[Math.min(attempt, delays.length - 1)];
+      attempt += 1;
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        connectWs();
+      }, delay);
+    };
+
+    const connectWs = () => {
+      if (disposed) return;
+      try {
+        const wsUrl = resolveWebSocketUrl();
+        if (!wsUrl) return;
+        const socket = new WebSocket(wsUrl);
+        ws = socket;
+        socket.onopen = () => {
+          attempt = 0;
+          const latestSessionId = localStorage.getItem('emo_active_session_id') || sessionId;
+          socket.send(
             JSON.stringify({
               type: 'auth',
               memberId,
-              sessionId,
+              sessionId: latestSessionId,
               deviceId,
             })
           );
+          clearPing();
+          pingTimer = setInterval(() => {
+            if (socket.readyState === WebSocket.OPEN) {
+              try {
+                socket.send(JSON.stringify({ type: 'ping' }));
+              } catch {
+                // ignore
+              }
+            }
+          }, 25000);
         };
-        ws.onmessage = (event) => {
+        socket.onmessage = (event) => {
           try {
             const parsed = JSON.parse(event.data);
             if (parsed?.type === 'force_logout') {
@@ -404,12 +458,36 @@ export default function App() {
             // ignore malformed packets
           }
         };
+        socket.onerror = () => {
+          // onclose handles reconnect
+        };
+        socket.onclose = () => {
+          clearPing();
+          if (ws === socket) ws = null;
+          scheduleReconnect();
+        };
+      } catch {
+        scheduleReconnect();
       }
-    } catch {
-      // fallback polling handles environments without WS
-    }
+    };
+
+    connectWs();
+
+    const handleOnlineReconnect = () => {
+      if (disposed) return;
+      if (!ws || ws.readyState === WebSocket.CLOSED) {
+        attempt = 0;
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+        connectWs();
+      }
+    };
+    window.addEventListener('online', handleOnlineReconnect);
 
     const pollInterval = setInterval(async () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       const latestSessionId = localStorage.getItem('emo_active_session_id') || sessionId;
       if (!latestSessionId) return;
       const res = await api.validateSession(memberId, latestSessionId);
@@ -422,7 +500,11 @@ export default function App() {
     }, 6000);
 
     return () => {
+      disposed = true;
+      window.removeEventListener('online', handleOnlineReconnect);
       clearInterval(pollInterval);
+      clearPing();
+      if (reconnectTimer) clearTimeout(reconnectTimer);
       if (ws) {
         try {
           ws.close();
@@ -432,6 +514,62 @@ export default function App() {
       }
     };
   }, [currentUser?.memberId]);
+
+  // Global Auto-Sync on network reconnect / tab return (retries pending registrations + refreshes live settings & profile)
+  useEffect(() => {
+    let lastAutoSyncMs = 0;
+
+    const runGlobalSync = async () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - lastAutoSyncMs < 10000) return;
+      lastAutoSyncMs = now;
+
+      const health = await api.checkServerConnection().catch(() => ({ connected: false }));
+      if (!health.connected) return;
+
+      const pending = api.getIncompleteRegistrations();
+      if (pending.length > 0) {
+        await api.retryIncompleteRegistrations().catch(() => {});
+      }
+
+      api.getSettings()
+        .then((res) => {
+          if (res?.success && res.settings) {
+            setSystemSettings((prev) => ({ ...prev, ...res.settings }));
+          }
+        })
+        .catch(() => {});
+
+      const activeId = localStorage.getItem('emo_active_member_id');
+      if (activeId) {
+        api.getProfile(activeId)
+          .then((res) => {
+            if (res?.success && res.user) {
+              setCurrentUser((prev) => (prev && prev.memberId === res.user!.memberId ? res.user! : prev));
+            }
+          })
+          .catch(() => {});
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void runGlobalSync();
+      }
+    };
+    const handleOnline = () => {
+      lastAutoSyncMs = 0;
+      void runGlobalSync();
+    };
+
+    window.addEventListener('online', handleOnline);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, []);
 
   // Real-time Cross-Tab Auto-Sync (settings + current user verification status across browser tabs)
   useEffect(() => {
@@ -1137,7 +1275,7 @@ export default function App() {
           onClick={() => setIdCardModalOpen(false)}
         >
           <div
-            className="bg-white rounded-3xl shadow-2xl max-w-md w-full p-3.5 sm:p-5 relative my-auto border border-slate-200 max-h-[92vh] overflow-y-auto"
+            className="bg-white rounded-2xl sm:rounded-3xl shadow-2xl max-w-md w-full p-3.5 sm:p-5 relative my-auto border border-slate-200 max-h-[92dvh] overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-2 pb-2 mb-1">
