@@ -2,7 +2,10 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import { defineConfig, type Plugin } from 'vite';
+
+const ROOT_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 /**
  * Ensures GitHub Pages NEVER serves a blank page due to:
@@ -25,8 +28,8 @@ function githubPagesSafePlugin(): Plugin {
         .replace(/<!-- RAW_ROOT_REDIRECT_START -->[\s\S]*?<!-- RAW_ROOT_REDIRECT_END -->\s*/g, '');
     },
     closeBundle() {
-      const distDir = path.resolve(__dirname, 'dist');
-      const docsDir = path.resolve(__dirname, 'docs');
+      const distDir = path.resolve(ROOT_DIR, 'dist');
+      const docsDir = path.resolve(ROOT_DIR, 'docs');
 
       // 1. Strip temporary private attachment folder if present
       const distAistudio = path.join(distDir, 'assets', 'aistudio');
@@ -90,7 +93,7 @@ export default defineConfig(() => {
     plugins: [react(), tailwindcss(), githubPagesSafePlugin()],
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(ROOT_DIR, '.'),
       },
     },
     build: {

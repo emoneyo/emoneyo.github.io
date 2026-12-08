@@ -56,7 +56,7 @@ import { AvatarCropper } from './AvatarCropper';
 import { EmoLogo, EmoneyOSpan } from './EmoLogo';
 import { LiveAvatarFrame, ALL_AVATAR_FRAMES } from './LiveAvatarFrame';
 import { IoisSocialHub } from './IoisSocialHub';
-import { api, buildReferralLink, encodeSingleUserSyncCode } from '../services/api';
+import { api, buildReferralLink } from '../services/api';
 import { readFileAsCompressedDataUrl } from '../utils/imageCompress';
 
 interface UserDashboardProps {
@@ -160,8 +160,6 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
   const [utrError, setUtrError] = useState<string>('');
   const [utrSuccessMsg, setUtrSuccessMsg] = useState<string>('');
   const utrScreenshotInputRef = useRef<HTMLInputElement | null>(null);
-  const [serverConnected, setServerConnected] = useState<boolean | null>(null);
-  const [copiedSyncCode, setCopiedSyncCode] = useState<boolean>(false);
 
   // IOIS CHAT & HELP Live Notifications
   const [socialNotifs, setSocialNotifs] = useState<{
@@ -287,7 +285,6 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     fetchTeam();
     fetchChat();
     fetchSocialNotifications();
-    api.checkServerConnection().then((h) => setServerConnected(h.connected)).catch(() => setServerConnected(false));
   }, [user.memberId]);
 
   // 5-Second Live Polling for Admin Support Chat + IOIS Chat & Friend notifications
@@ -317,32 +314,6 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     navigator.clipboard.writeText(user.memberId);
     setCopiedId(true);
     setTimeout(() => setCopiedId(false), 2000);
-  };
-
-  const handleCopyUserSyncCode = (targetUser: User = user) => {
-    const code = encodeSingleUserSyncCode(targetUser);
-    const fallbackCopy = (text: string) => {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.focus();
-      ta.select();
-      try {
-        document.execCommand('copy');
-      } catch {
-        // ignore
-      }
-      document.body.removeChild(ta);
-    };
-    if (navigator?.clipboard?.writeText) {
-      navigator.clipboard.writeText(code).catch(() => fallbackCopy(code));
-    } else {
-      fallbackCopy(code);
-    }
-    setCopiedSyncCode(true);
-    setTimeout(() => setCopiedSyncCode(false), 3000);
   };
 
   // Handle Photo upload in Chat
@@ -556,12 +527,10 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
         setUtrSuccessMsg(
           res.message || 'आपका पेमेंट UTR और स्क्रीनशॉट सीधे एडमिन के Pending Registrations में भेज दिया गया है!'
         );
-        if (serverConnected !== false) {
-          setTimeout(() => {
-            setShowUtrModal(false);
-            setUtrSuccessMsg('');
-          }, 1600);
-        }
+        setTimeout(() => {
+          setShowUtrModal(false);
+          setUtrSuccessMsg('');
+        }, 1600);
       } else {
         setUtrError(res?.message || 'UTR सबमिट करने में समस्या आई। कृपया पुनः प्रयास करें।');
       }
@@ -576,127 +545,130 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     socialNotifs.totalUnreadDms + socialNotifs.totalUnreadGroups + socialNotifs.pendingFriendRequests;
 
   return (
-    <div className="w-full max-w-4xl mx-auto py-3 sm:py-6 px-2.5 sm:px-6">
+    <div className="w-full max-w-full mx-auto py-1.5 sm:py-2.5 px-1 sm:px-2 lg:px-3 space-y-3.5 sm:space-y-4 overflow-x-clip">
       {/* ==================== AMAZON PAY STYLE FINTECH HEADER ==================== */}
-      <div className="bg-gradient-to-r from-slate-900 via-blue-950 to-slate-900 rounded-3xl p-4 sm:p-6 text-white shadow-2xl relative overflow-hidden border border-blue-900/60">
+      <div className="bg-gradient-to-r from-slate-900 via-blue-950 to-slate-900 rounded-2xl sm:rounded-3xl p-3.5 sm:p-5 lg:p-6 text-white shadow-2xl relative overflow-hidden border border-blue-900/60">
         {/* Subtle Watermark */}
-        <div className="absolute -right-6 -bottom-6 opacity-8 pointer-events-none">
+        <div className="absolute -right-8 -bottom-8 opacity-8 pointer-events-none hidden sm:block">
           <EmoLogo variant="badge" size={220} />
         </div>
 
-        <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 sm:gap-4 min-w-0">
           {/* User info */}
-          <div className="flex items-center gap-3.5 sm:gap-4">
-            <LiveAvatarFrame
-              frame={user.avatarFrame || 'rainbow_vortex'}
-              profilePic={user.profilePic}
-              name={user.name}
-              size="lg"
-              showEditButton={true}
-              onEditClick={() => setShowAvatarCropper(true)}
-              showFrameSelectorButton={true}
-              onFrameSelectorClick={() => {
-                setSelectedPreviewFrame((user.avatarFrame as AvatarFrameType) || 'rainbow_vortex');
-                setShowFrameModal(true);
-              }}
-            />
+          <div className="flex items-start sm:items-center gap-3 sm:gap-4 min-w-0 flex-1">
+            <div className="shrink-0">
+              <LiveAvatarFrame
+                frame={user.avatarFrame || 'rainbow_vortex'}
+                profilePic={user.profilePic}
+                name={user.name}
+                size="lg"
+                showEditButton={true}
+                onEditClick={() => setShowAvatarCropper(true)}
+                showFrameSelectorButton={true}
+                onFrameSelectorClick={() => {
+                  setSelectedPreviewFrame((user.avatarFrame as AvatarFrameType) || 'rainbow_vortex');
+                  setShowFrameModal(true);
+                }}
+              />
+            </div>
 
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-                  <span className="text-[11px] font-bold text-amber-300 uppercase tracking-wider">
-                    <EmoneyOSpan size="xs" /> PAY DASHBOARD
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                <span className="text-[10px] sm:text-[11px] font-bold text-amber-300 uppercase tracking-wider">
+                  <EmoneyOSpan size="xs" /> PAY DASHBOARD
+                </span>
+                {user.verificationStatus === 'approved' ? (
+                  <span className="bg-emerald-500 text-slate-950 text-[10px] font-black px-2 py-0.5 rounded-full inline-flex items-center gap-1 shadow-xs whitespace-nowrap">
+                    <BadgeCheck className="w-3 h-3 shrink-0" />
+                    VERIFIED KYC
                   </span>
-                  {user.verificationStatus === 'approved' ? (
-                    <span className="bg-emerald-500 text-slate-950 text-[10px] font-black px-2 py-0.5 rounded-full flex items-center gap-1 shadow-xs">
-                      <BadgeCheck className="w-3 h-3" />
-                      VERIFIED KYC
-                    </span>
-                  ) : user.verificationStatus === 'rejected' ? (
-                    <span className="bg-rose-600 text-white text-[10px] font-black px-2 py-0.5 rounded-full flex items-center gap-1 shadow-xs">
-                      <AlertTriangle className="w-3 h-3" />
-                      REJECTED (अस्वीकृत)
-                    </span>
-                  ) : (
-                    <span className="bg-amber-400 text-slate-950 text-[10px] font-black px-2 py-0.5 rounded-full flex items-center gap-1 shadow-xs">
-                      <Clock className="w-3 h-3" />
-                      KYC UNDER REVIEW
-                    </span>
-                  )}
-                </div>
-
-                <h2 className="text-lg sm:text-2xl font-black tracking-tight text-white mt-0.5 safe-wrap">
-                  {user.name}
-                </h2>
-
-                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 mt-1">
-                  <div className="flex items-center gap-1 bg-white/10 px-2 py-0.5 rounded-lg border border-white/15">
-                    <span className="text-xs font-mono font-bold text-amber-300">
-                      {user.memberId}
-                    </span>
-                    <button
-                      onClick={copyMemberId}
-                      className="p-0.5 text-amber-200 hover:text-white"
-                      title="आईडी कॉपी करें"
-                    >
-                      {copiedId ? <Check className="w-3 h-3 text-emerald-300" /> : <Copy className="w-3 h-3" />}
-                    </button>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIoisNav({ subTab: 'explore' });
-                      setActiveTab('iois');
-                    }}
-                    className="text-[11px] font-bold bg-indigo-500/30 hover:bg-indigo-500/45 text-cyan-200 px-2 py-0.5 rounded-lg border border-indigo-400/40 flex items-center gap-1 transition-all"
-                    title="अपनी सोशल प्रोफ़ाइल देखें"
-                  >
-                    <AtSign className="w-3 h-3" />
-                    <span>{user.username || user.memberId.toLowerCase()}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIoisNav({ subTab: 'explore' });
-                      setActiveTab('iois');
-                    }}
-                    className="text-[11px] font-bold bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-200 px-2 py-0.5 rounded-lg border border-emerald-400/30 flex items-center gap-1 transition-all"
-                  >
-                    <Eye className="w-3 h-3" />
-                    <span>{user.profileViewsCount || 0} Views</span>
-                  </button>
-                  <span className="text-xs text-blue-200">
-                    {user.planName} (₹{user.planAmount})
+                ) : user.verificationStatus === 'rejected' ? (
+                  <span className="bg-rose-600 text-white text-[10px] font-black px-2 py-0.5 rounded-full inline-flex items-center gap-1 shadow-xs whitespace-nowrap">
+                    <AlertTriangle className="w-3 h-3 shrink-0" />
+                    REJECTED (अस्वीकृत)
                   </span>
-                  <span className="text-[11px] text-slate-300 flex items-center gap-1 bg-white/5 px-2 py-0.5 rounded-lg border border-white/10">
-                    <Calendar className="w-3 h-3 text-amber-300" />
-                    <span>जॉइनिंग: <strong>{new Date(user.registrationDate).toLocaleDateString('hi-IN')}</strong></span>
+                ) : (
+                  <span className="bg-amber-400 text-slate-950 text-[10px] font-black px-2 py-0.5 rounded-full inline-flex items-center gap-1 shadow-xs whitespace-nowrap">
+                    <Clock className="w-3 h-3 shrink-0" />
+                    KYC UNDER REVIEW
                   </span>
-                </div>
+                )}
               </div>
+
+              <h2 className="text-[clamp(1.1rem,2.6vw,1.65rem)] font-black tracking-tight text-white mt-0.5 leading-snug break-words">
+                {user.name}
+              </h2>
+
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 mt-1.5">
+                <div className="inline-flex items-center gap-1 bg-white/10 px-2 py-0.5 rounded-lg border border-white/15 max-w-full">
+                  <span className="text-[11px] sm:text-xs font-mono font-bold text-amber-300 truncate">
+                    {user.memberId}
+                  </span>
+                  <button
+                    onClick={copyMemberId}
+                    className="p-0.5 text-amber-200 hover:text-white shrink-0"
+                    title="आईडी कॉपी करें"
+                  >
+                    {copiedId ? <Check className="w-3 h-3 text-emerald-300" /> : <Copy className="w-3 h-3" />}
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIoisNav({ subTab: 'explore' });
+                    setActiveTab('iois');
+                  }}
+                  className="text-[10.5px] sm:text-[11px] font-bold bg-indigo-500/30 hover:bg-indigo-500/45 text-cyan-200 px-2 py-0.5 rounded-lg border border-indigo-400/40 inline-flex items-center gap-1 transition-all max-w-full"
+                  title="अपनी सोशल प्रोफ़ाइल देखें"
+                >
+                  <AtSign className="w-3 h-3 shrink-0" />
+                  <span className="truncate">{user.username || user.memberId.toLowerCase()}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIoisNav({ subTab: 'explore' });
+                    setActiveTab('iois');
+                  }}
+                  className="text-[10.5px] sm:text-[11px] font-bold bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-200 px-2 py-0.5 rounded-lg border border-emerald-400/30 inline-flex items-center gap-1 transition-all tabular-nums whitespace-nowrap"
+                >
+                  <Eye className="w-3 h-3 shrink-0" />
+                  <span>{user.profileViewsCount || 0} Views</span>
+                </button>
+                <span className="text-[11px] sm:text-xs text-blue-200 font-semibold tabular-nums">
+                  {user.planName} (₹{user.planAmount})
+                </span>
+                <span className="text-[10.5px] sm:text-[11px] text-slate-300 inline-flex items-center gap-1 bg-white/5 px-2 py-0.5 rounded-lg border border-white/10 whitespace-nowrap tabular-nums">
+                  <Calendar className="w-3 h-3 text-amber-300 shrink-0" />
+                  <span>जॉइनिंग: <strong>{new Date(user.registrationDate).toLocaleDateString('hi-IN')}</strong></span>
+                </span>
+              </div>
+            </div>
           </div>
 
-          {/* Quick Header Actions */}
-          <div className="flex flex-wrap items-center gap-2 shrink-0 border-t md:border-t-0 border-white/10 pt-3 md:pt-0">
+          {/* Quick Header Actions — equal-height balanced row on mobile, compact inline on lg+ */}
+          <div className="grid grid-cols-[1fr_auto_auto] sm:flex sm:flex-wrap items-center gap-2 shrink-0 border-t lg:border-t-0 border-white/10 pt-3 lg:pt-0 w-full lg:w-auto">
             <button
               onClick={onOpenIdCard}
-              className="flex items-center gap-1.5 px-3 py-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 rounded-xl text-xs font-black shadow-md active:scale-95 transition-all"
+              className="flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2.5 sm:py-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 rounded-xl text-[11px] sm:text-xs font-black shadow-md active:scale-95 transition-all whitespace-nowrap"
             >
-              <QrCode className="w-4 h-4 text-amber-300" />
+              <QrCode className="w-4 h-4 text-amber-300 shrink-0" />
               <span>3D डिजिटल आईडी</span>
             </button>
             <button
               onClick={() => setIsEditingProfile(true)}
-              className="flex items-center gap-1 px-3 py-2 bg-white/10 hover:bg-white/20 border border-white/20 rounded-xl text-xs font-bold transition-all active:scale-95"
+              className="flex items-center justify-center gap-1 px-3 py-2.5 sm:py-2 bg-white/10 hover:bg-white/20 border border-white/20 rounded-xl text-[11px] sm:text-xs font-bold transition-all active:scale-95 whitespace-nowrap"
             >
-              <Edit3 className="w-3.5 h-3.5 text-blue-300" />
+              <Edit3 className="w-3.5 h-3.5 text-blue-300 shrink-0" />
               <span>एडिट</span>
             </button>
             <button
               onClick={onLogout}
               title="लॉगआउट"
-              className="p-2 bg-rose-500/80 hover:bg-rose-600 rounded-xl text-white transition-all active:scale-95"
+              aria-label="लॉगआउट"
+              className="flex items-center justify-center px-3 py-2.5 sm:p-2 bg-rose-500/85 hover:bg-rose-600 rounded-xl text-white transition-all active:scale-95"
             >
-              <LogOut className="w-4 h-4" />
+              <LogOut className="w-4 h-4 shrink-0" />
             </button>
           </div>
         </div>
@@ -734,37 +706,37 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
         )}
 
         {/* ==================== AMAZON PAY EARNINGS WALLET CARD ==================== */}
-        <div className="mt-5 bg-gradient-to-r from-amber-500 via-amber-400 to-yellow-400 rounded-2xl p-4 sm:p-5 text-slate-950 shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 border border-amber-300">
-          <div>
-            <div className="flex items-center gap-1.5">
-              <span className="bg-slate-950 text-amber-300 text-[10px] font-black uppercase px-2 py-0.5 rounded-md">
+        <div className="mt-4 sm:mt-5 bg-gradient-to-r from-amber-500 via-amber-400 to-yellow-400 rounded-2xl p-3.5 sm:p-5 text-slate-950 shadow-xl flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 sm:gap-4 border border-amber-300 min-w-0">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="bg-slate-950 text-amber-300 text-[10px] font-black uppercase px-2 py-0.5 rounded-md whitespace-nowrap">
                 EmoneyO PAY WALLET
               </span>
-              <span className="text-xs font-bold text-slate-900">
+              <span className="text-[11px] sm:text-xs font-bold text-slate-900">
                 कुल अनुमानित अर्निंग्स (Total Rewards)
               </span>
             </div>
-            <div className="flex items-baseline gap-2 mt-1">
-              <span className="text-3xl sm:text-4xl font-black tracking-tight text-slate-950">
+            <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 mt-1">
+              <span className="text-[clamp(1.85rem,4.5vw,2.6rem)] leading-none font-black tracking-tight text-slate-950 tabular-nums">
                 ₹{referralsData?.stats.earningsEstimate || 0}
               </span>
-              <span className="text-xs font-bold text-slate-800">
+              <span className="text-[11px] sm:text-xs font-bold text-slate-800 tabular-nums">
                 ({referralsData?.stats.approvedDirectCount || 0} सत्यापित डाउनलाइन)
               </span>
             </div>
-            <p className="text-[11px] font-semibold text-slate-900 mt-1 flex items-center gap-1">
-              <CheckCircle2 className="w-3.5 h-3.5 text-slate-900" />
-              <span>
+            <p className="text-[11px] font-semibold text-slate-900 mt-1.5 flex items-start sm:items-center gap-1 min-w-0">
+              <CheckCircle2 className="w-3.5 h-3.5 text-slate-900 shrink-0 mt-0.5 sm:mt-0" />
+              <span className="min-w-0 break-all">
                 डायरेक्ट पेआउट पता: <strong className="font-mono">{user.paymentAddress}</strong>
               </span>
             </p>
           </div>
 
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="grid grid-cols-1 min-[420px]:grid-cols-2 sm:flex sm:flex-wrap items-stretch sm:items-center gap-2 shrink-0 w-full lg:w-auto">
             <button
               type="button"
               onClick={openSubmitUtrModal}
-              className="px-3.5 py-2.5 bg-blue-700 hover:bg-blue-800 text-white font-black text-xs rounded-xl shadow-md transition-all active:scale-95 flex items-center gap-1.5"
+              className="px-3.5 py-2.5 bg-blue-700 hover:bg-blue-800 text-white font-black text-[11px] sm:text-xs rounded-xl shadow-md transition-all active:scale-95 flex items-center justify-center gap-1.5 whitespace-nowrap"
             >
               <Receipt className="w-4 h-4 text-amber-300 shrink-0" />
               <span>Submit Payment UTR</span>
@@ -772,7 +744,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
             {onOpenSponsorJoin && (
               <button
                 onClick={onOpenSponsorJoin}
-                className="px-3.5 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white font-black text-xs rounded-xl shadow-md transition-all active:scale-95 flex items-center gap-1.5"
+                className="px-3.5 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white font-black text-[11px] sm:text-xs rounded-xl shadow-md transition-all active:scale-95 flex items-center justify-center gap-1.5 whitespace-nowrap"
               >
                 <UserPlus className="w-4 h-4 text-amber-300 shrink-0" />
                 <span>स्पॉन्सर ID से मेंबर जोड़ें</span>
@@ -780,7 +752,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
             )}
             <button
               onClick={onOpenPromotionKit}
-              className="px-4 py-2.5 bg-slate-950 hover:bg-slate-900 text-amber-300 font-black text-xs rounded-xl shadow-md transition-all active:scale-95 flex items-center gap-1.5"
+              className="min-[420px]:col-span-2 sm:col-span-1 px-4 py-2.5 bg-slate-950 hover:bg-slate-900 text-amber-300 font-black text-[11px] sm:text-xs rounded-xl shadow-md transition-all active:scale-95 flex items-center justify-center gap-1.5 whitespace-nowrap"
             >
               <Gift className="w-4 h-4 text-amber-400 shrink-0" />
               <span>इनवाइट & रिवार्ड्स</span>
@@ -892,44 +864,6 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
         </div>
       )}
 
-      {/* ==================== STATIC MODE ADMIN SYNC CODE HELPER (WHEN NO CENTRAL SERVER) ==================== */}
-      {serverConnected === false && (
-        <div className="mt-4 bg-gradient-to-r from-amber-50 via-orange-50 to-amber-50 border-2 border-amber-300 rounded-2xl p-3.5 sm:p-4 shadow-xs space-y-2.5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-            <div className="space-y-0.5">
-              <p className="text-xs font-black text-amber-950 flex items-center gap-1.5">
-                <Upload className="w-4 h-4 text-amber-700 shrink-0" />
-                <span>एडमिन पैनल में अपना पेमेंट स्क्रीनशॉट (SS) व रजिस्ट्रेशन डेटा भेजें</span>
-              </p>
-              <p className="text-[11px] text-amber-900 leading-relaxed">
-                अभी यह साइट बिना सेंट्रल सर्वर (Static Mode) पर चल रही है, इसलिए आपका पेमेंट स्क्रीनशॉट केवल इसी डिवाइस में सेव है। नीचे दिए बटन से अपना <strong>सिंक कोड (SS सहित)</strong> कॉपी करके एडमिन को भेजें — एडमिन इसे कंट्रोल पैनल में पेस्ट करके तुरंत आपका KYC वेरिफाई कर देंगे।
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => handleCopyUserSyncCode(user)}
-                className="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white font-black text-xs rounded-xl shadow-xs transition-all active:scale-95 flex items-center gap-1.5"
-              >
-                {copiedSyncCode ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{copiedSyncCode ? 'सिंक कोड कॉपी हो गया!' : 'SS सिंक कोड कॉपी करें'}</span>
-              </button>
-              {telegramLink && (
-                <a
-                  href={telegramLink}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="px-3 py-2 bg-sky-600 hover:bg-sky-700 text-white font-black text-xs rounded-xl shadow-xs transition-all flex items-center gap-1.5"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  <span>एडमिन Telegram</span>
-                </a>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* ==================== ACCOUNT SECURITY NOTICE ==================== */}
       <div className="mt-4 bg-rose-50 border border-rose-200 rounded-2xl p-3 text-left flex items-start gap-2.5 shadow-2xs">
         <Shield className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
@@ -939,13 +873,13 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
       </div>
 
       {/* ==================== AMAZON PAY STYLE QUICK ACTION TILES ==================== */}
-      <div className="mt-4 bg-white rounded-3xl p-3.5 sm:p-5 border border-slate-200 shadow-md">
-        <h3 className="text-xs font-extrabold text-slate-700 uppercase tracking-wide mb-3 flex items-center gap-1.5">
+      <div className="bg-white rounded-2xl sm:rounded-3xl p-3 sm:p-5 border border-slate-200 shadow-md">
+        <h3 className="text-[11px] sm:text-xs font-extrabold text-slate-700 uppercase tracking-wide mb-2.5 sm:mb-3 flex items-center gap-1.5">
           <Zap className="w-4 h-4 text-amber-500 shrink-0" />
           <span className="safe-wrap">क्विक सर्विसेज व अर्निंग डैशबोर्ड (Quick Actions)</span>
         </h3>
 
-        <div className="grid grid-cols-3 min-[400px]:grid-cols-4 sm:grid-cols-5 lg:grid-cols-10 gap-1.5 sm:gap-2.5 text-center">
+        <div className="grid grid-cols-3 min-[420px]:grid-cols-4 sm:grid-cols-5 lg:grid-cols-5 xl:grid-cols-10 gap-1.5 sm:gap-2.5 text-center">
           {/* Tile 0: IOIS CHAT & HELP */}
           <button
             onClick={() => {
@@ -1128,81 +1062,81 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
         </div>
       )}
 
-      {/* ==================== SUB-TABS (Overview, IOIS CHAT & HELP, Team, Devices, Support Chat) ==================== */}
-      <div className="mt-4 flex items-center gap-1.5 sm:gap-2 overflow-x-auto pb-1 scrollbar-none">
+      {/* ==================== SUB-TABS (Auto-Adjusting Uniform Grid Across Every Screen) ==================== */}
+      <div className="bg-white/90 p-1.5 sm:p-2 rounded-2xl border border-slate-200 shadow-xs grid grid-cols-2 min-[480px]:grid-cols-3 lg:grid-cols-5 gap-1.5 sm:gap-2">
         <button
           onClick={() => setActiveTab('pay_overview')}
-          className={`flex items-center gap-1.5 px-3 sm:px-4 py-2 rounded-xl text-[11px] sm:text-xs font-black transition-all shrink-0 ${
+          className={`flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-2.5 rounded-xl text-[11px] sm:text-xs font-black transition-all min-w-0 ${
             activeTab === 'pay_overview'
               ? 'bg-blue-600 text-white shadow-md shadow-blue-500/25'
-              : 'bg-white text-slate-700 hover:bg-slate-100 border border-slate-200'
+              : 'bg-slate-50 text-slate-700 hover:bg-slate-100 border border-slate-200/80'
           }`}
         >
-          <TrendingUp className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-          अर्निंग व रेफरल
+          <TrendingUp className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+          <span className="truncate">अर्निंग व रेफरल</span>
         </button>
         <button
           onClick={() => setActiveTab('iois')}
-          className={`flex items-center gap-1.5 px-3 sm:px-4 py-2 rounded-xl text-[11px] sm:text-xs font-black transition-all shrink-0 ${
+          className={`flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-2.5 rounded-xl text-[11px] sm:text-xs font-black transition-all min-w-0 ${
             activeTab === 'iois'
               ? 'bg-gradient-to-r from-indigo-600 to-purple-600 text-white shadow-md shadow-indigo-500/25'
-              : 'bg-white text-indigo-800 hover:bg-indigo-50 border border-indigo-200'
+              : 'bg-indigo-50/60 text-indigo-800 hover:bg-indigo-50 border border-indigo-200/80'
           }`}
         >
-          <Heart className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-          <span>IOIS CHAT & HELP</span>
+          <Heart className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+          <span className="truncate">IOIS CHAT</span>
           {totalIoisNotifications > 0 && (
-            <span className="bg-rose-500 text-white text-[10px] px-1.5 py-0.2 rounded-full font-black ml-0.5">
+            <span className="bg-rose-500 text-white text-[10px] px-1.5 py-0.2 rounded-full font-black shrink-0 tabular-nums">
               {totalIoisNotifications}
             </span>
           )}
         </button>
         <button
           onClick={() => setActiveTab('team')}
-          className={`flex items-center gap-1.5 px-3 sm:px-4 py-2 rounded-xl text-[11px] sm:text-xs font-black transition-all shrink-0 ${
+          className={`flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-2.5 rounded-xl text-[11px] sm:text-xs font-black transition-all min-w-0 ${
             activeTab === 'team'
               ? 'bg-blue-600 text-white shadow-md shadow-blue-500/25'
-              : 'bg-white text-slate-700 hover:bg-slate-100 border border-slate-200'
+              : 'bg-slate-50 text-slate-700 hover:bg-slate-100 border border-slate-200/80'
           }`}
         >
-          <Users className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-          मेरी टीम
+          <Users className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+          <span className="truncate">मेरी टीम</span>
           {referralsData?.stats.totalTeam ? (
-            <span className="bg-amber-400 text-slate-950 text-[10px] px-1.5 py-0.2 rounded-full font-bold ml-1">
+            <span className="bg-amber-400 text-slate-950 text-[10px] px-1.5 py-0.2 rounded-full font-bold shrink-0 tabular-nums">
               {referralsData.stats.totalTeam}
             </span>
           ) : null}
         </button>
         <button
           onClick={() => setActiveTab('devices')}
-          className={`flex items-center gap-1.5 px-3 sm:px-4 py-2 rounded-xl text-[11px] sm:text-xs font-black transition-all shrink-0 ${
+          className={`flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-2.5 rounded-xl text-[11px] sm:text-xs font-black transition-all min-w-0 ${
             activeTab === 'devices'
               ? 'bg-blue-600 text-white shadow-md shadow-blue-500/25'
-              : 'bg-white text-slate-700 hover:bg-slate-100 border border-slate-200'
+              : 'bg-slate-50 text-slate-700 hover:bg-slate-100 border border-slate-200/80'
           }`}
         >
-          <Smartphone className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-          डिवाइस सुरक्षा
-          <span className="bg-emerald-100 text-emerald-800 text-[10px] px-1.5 py-0.2 rounded-full font-bold ml-1">
+          <Smartphone className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+          <span className="truncate">डिवाइस सुरक्षा</span>
+          <span className="bg-emerald-100 text-emerald-800 text-[10px] px-1.5 py-0.2 rounded-full font-bold shrink-0 tabular-nums">
             {user.activeDevices?.length || 1}
           </span>
         </button>
         <button
           onClick={() => setActiveTab('chat')}
-          className={`flex items-center gap-1.5 px-3 sm:px-4 py-2 rounded-xl text-[11px] sm:text-xs font-black transition-all shrink-0 ${
+          className={`col-span-2 min-[480px]:col-span-1 flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-2.5 rounded-xl text-[11px] sm:text-xs font-black transition-all min-w-0 ${
             activeTab === 'chat'
               ? 'bg-blue-600 text-white shadow-md shadow-blue-500/25'
-              : 'bg-white text-slate-700 hover:bg-slate-100 border border-slate-200'
+              : 'bg-slate-50 text-slate-700 hover:bg-slate-100 border border-slate-200/80'
           }`}
         >
-          <MessageSquare className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-          सपोर्ट चैट
+          <MessageSquare className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+          <span className="truncate">सपोर्ट चैट</span>
           {userUnreadCount > 0 ? (
-            <span className="bg-rose-500 text-white text-[10px] px-2 py-0.5 rounded-full font-black ml-1 shadow-xs">
+            <span className="bg-rose-500 text-white text-[10px] px-1.5 py-0.5 rounded-full font-black shrink-0 shadow-xs tabular-nums">
               {userUnreadCount} नया
             </span>
           ) : chatMessages.length > 0 ? (
-            <span className="bg-blue-100 text-blue-700 text-[10px] px-1.5 py-0.2 rounded-full font-bold ml-1">
+            <span className="bg-blue-100 text-blue-700 text-[10px] px-1.5 py-0.2 rounded-full font-bold shrink-0 tabular-nums">
               {chatMessages.length}
             </span>
           ) : null}
@@ -1224,49 +1158,49 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
 
       {/* ==================== TAB 1: PAY OVERVIEW & REFERRAL ==================== */}
       {activeTab === 'pay_overview' && (
-        <div className="mt-4 space-y-4">
+        <div className="space-y-3.5 sm:space-y-4">
           {/* Earnings Breakdown Ledger Cards */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-xs">
-              <span className="text-[11px] font-bold text-slate-500 uppercase">कुल टीम सदस्य</span>
-              <p className="text-2xl font-black text-slate-900 mt-1">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3.5">
+            <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200 shadow-xs h-full flex flex-col justify-between min-w-0">
+              <span className="text-[10px] sm:text-[11px] font-bold text-slate-500 uppercase truncate">कुल टीम सदस्य</span>
+              <p className="text-xl sm:text-2xl font-black text-slate-900 mt-1 tabular-nums">
                 {referralsData?.stats.totalTeam || 0}
               </p>
-              <p className="text-[10px] text-slate-500 mt-0.5">
+              <p className="text-[10px] text-slate-500 mt-0.5 tabular-nums">
                 सत्यापित: {referralsData?.stats.approvedDirectCount || 0}
               </p>
             </div>
 
-            <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-xs">
-              <span className="text-[11px] font-bold text-slate-500 uppercase">लेवल 1 डायरेक्ट</span>
-              <p className="text-2xl font-black text-blue-600 mt-1">
+            <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200 shadow-xs h-full flex flex-col justify-between min-w-0">
+              <span className="text-[10px] sm:text-[11px] font-bold text-slate-500 uppercase truncate">लेवल 1 डायरेक्ट</span>
+              <p className="text-xl sm:text-2xl font-black text-blue-600 mt-1 tabular-nums">
                 {referralsData?.stats.directCount || 0}
               </p>
               <p className="text-[10px] text-slate-500 mt-0.5">प्रत्यक्ष रेफरल</p>
             </div>
 
-            <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-xs">
-              <span className="text-[11px] font-bold text-slate-500 uppercase">लेवल 2 व 3 टीम</span>
-              <p className="text-2xl font-black text-indigo-600 mt-1">
+            <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200 shadow-xs h-full flex flex-col justify-between min-w-0">
+              <span className="text-[10px] sm:text-[11px] font-bold text-slate-500 uppercase truncate">लेवल 2 व 3 टीम</span>
+              <p className="text-xl sm:text-2xl font-black text-indigo-600 mt-1 tabular-nums">
                 {(referralsData?.stats.level2Count || 0) + (referralsData?.stats.level3Count || 0)}
               </p>
               <p className="text-[10px] text-slate-500 mt-0.5">फास्ट इनकम डाउनलाइन</p>
             </div>
 
-            <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-xs">
-              <span className="text-[11px] font-bold text-slate-500 uppercase">भुगतान गंतव्य</span>
-              <p className="text-xs font-mono font-bold text-slate-800 mt-1 truncate">
+            <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200 shadow-xs h-full flex flex-col justify-between min-w-0">
+              <span className="text-[10px] sm:text-[11px] font-bold text-slate-500 uppercase truncate">भुगतान गंतव्य</span>
+              <p className="text-[11px] sm:text-xs font-mono font-bold text-slate-800 mt-1 truncate" title={user.paymentAddress}>
                 {user.paymentAddress}
               </p>
               <p className="text-[10px] text-emerald-700 font-bold mt-0.5 flex items-center gap-0.5">
-                <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                सक्रिय UPI खाता
+                <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0" />
+                <span className="truncate">सक्रिय UPI खाता</span>
               </p>
             </div>
           </div>
 
           {/* Referral Link & Social Sharing */}
-          <div className="bg-white rounded-3xl p-5 sm:p-6 border border-slate-200 shadow-md space-y-4">
+          <div className="bg-white rounded-2xl sm:rounded-3xl p-4 sm:p-6 border border-slate-200 shadow-md space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
                 <h3 className="text-base sm:text-lg font-black text-slate-900 flex items-center gap-2">
@@ -1305,7 +1239,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                   </button>
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-1">
+                <div className="grid grid-cols-1 min-[380px]:grid-cols-2 sm:grid-cols-3 gap-2 sm:gap-2.5 pt-1">
                   <a
                     href={`https://wa.me/?text=${encodeURIComponent(
                       `🚨🚨 आ गया घर बैठे ऑनलाइन कमाई करने का सबसे आसान तरीका (EmoneyO)! EmoneyO NORMAL & FAST INCOME SERVICE से अभी जुड़ें। मेरा स्पॉन्सर आईडी है: ${user.memberId}। इस लिंक से अभी रजिस्टर करें: ${referralUrl}`
@@ -1314,8 +1248,8 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                     rel="noreferrer"
                     className="py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-2 shadow-xs transition-all active:scale-95"
                   >
-                    <Share2 className="w-4 h-4" />
-                    व्हाट्सप्प पर शेयर करें
+                    <Share2 className="w-4 h-4 shrink-0" />
+                    <span className="truncate">व्हाट्सप्प शेयर</span>
                   </a>
 
                   <a
@@ -1326,16 +1260,16 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                     rel="noreferrer"
                     className="py-2.5 px-3 bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-2 shadow-xs transition-all active:scale-95"
                   >
-                    <Send className="w-4 h-4" />
-                    टेलीग्राम पर भेजें
+                    <Send className="w-4 h-4 shrink-0" />
+                    <span className="truncate">टेलीग्राम शेयर</span>
                   </a>
 
                   <button
                     onClick={onOpenIdCard}
-                    className="col-span-2 sm:col-span-1 py-2.5 px-3 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-2 shadow-xs transition-all active:scale-95"
+                    className="min-[380px]:col-span-2 sm:col-span-1 py-2.5 px-3 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-2 shadow-xs transition-all active:scale-95"
                   >
-                    <QrCode className="w-4 h-4 text-amber-300" />
-                    कार्ड QR शेयर करें
+                    <QrCode className="w-4 h-4 text-amber-300 shrink-0" />
+                    <span className="truncate">कार्ड QR शेयर करें</span>
                   </button>
                 </div>
               </div>
@@ -1354,22 +1288,22 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
         </div>
       )}
 
-      {/* ==================== TAB 2: TEAM MEMBERS (PRIVACY MASKED) ==================== */}
+      {/* ==================== TAB 2: TEAM MEMBERS (PRIVACY MASKED — Mobile Cards + Desktop Table) ==================== */}
       {activeTab === 'team' && (
-        <div className="mt-4 bg-white rounded-3xl p-5 sm:p-6 border border-slate-200 shadow-md">
-          <div className="flex items-center justify-between mb-4">
-            <div>
-              <h3 className="text-base sm:text-lg font-black text-slate-900 flex items-center gap-2">
-                <Users className="w-5 h-5 text-blue-600" />
-                मेरी डाउनलाइन टीम (रेफरल सदस्य)
+        <div className="bg-white rounded-2xl sm:rounded-3xl p-4 sm:p-6 border border-slate-200 shadow-md">
+          <div className="flex flex-wrap items-start sm:items-center justify-between gap-2 mb-4">
+            <div className="min-w-0">
+              <h3 className="text-sm sm:text-lg font-black text-slate-900 flex items-center gap-2">
+                <Users className="w-5 h-5 text-blue-600 shrink-0" />
+                <span>मेरी डाउनलाइन टीम (रेफरल सदस्य)</span>
               </h3>
-              <p className="text-xs text-slate-500 font-medium mt-0.5">
+              <p className="text-[11px] sm:text-xs text-slate-500 font-medium mt-0.5">
                 🔒 पूर्ण गोपनीयता: केवल आईडी, नाम, जॉइनिंग तारीख व प्लान प्रदर्शित (संपर्क जानकारी सुरक्षित)
               </p>
             </div>
             <button
               onClick={fetchTeam}
-              className="text-xs font-bold text-blue-600 hover:underline px-2 py-1"
+              className="text-xs font-extrabold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg px-3 py-1.5 shrink-0"
             >
               रिफ्रेश करें
             </button>
@@ -1380,82 +1314,131 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
               टीम जानकारी लोड हो रही है...
             </div>
           ) : !referralsData || referralsData.directMembers.length === 0 ? (
-            <div className="py-8 text-center bg-slate-50 rounded-2xl border border-dashed border-slate-300 p-6">
+            <div className="py-8 text-center bg-slate-50 rounded-2xl border border-dashed border-slate-300 p-5 sm:p-6">
               <Users className="w-10 h-10 text-slate-400 mx-auto mb-2" />
               <p className="text-sm font-bold text-slate-700">अभी तक कोई डाउनलाइन सदस्य नहीं जुड़ा है</p>
               <p className="text-xs text-slate-500 mt-1">
                 अपना रेफरल लिंक दोस्तों के साथ साझा करें और कमाई की शुरुआत करें!
               </p>
             </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 text-slate-500 uppercase font-black tracking-wider text-[10px]">
-                    <th className="py-2.5 px-3">लेवल</th>
-                    <th className="py-2.5 px-3">मेंबर आईडी</th>
-                    <th className="py-2.5 px-3">सदस्य का नाम</th>
-                    <th className="py-2.5 px-3">प्लान</th>
-                    <th className="py-2.5 px-3">जॉइनिंग तारीख</th>
-                    <th className="py-2.5 px-3">स्टेटस</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 font-medium">
-                  {[
-                    ...referralsData.directMembers,
-                    ...(referralsData.level2Members || []),
-                    ...(referralsData.level3Members || []),
-                  ].map((m, idx) => (
-                    <tr key={idx} className="hover:bg-slate-50/70 transition-colors">
-                      <td className="py-3 px-3">
-                        <span className="font-extrabold text-[10px] bg-blue-100 text-blue-800 px-2 py-0.5 rounded-md">
-                          L{m.level}
-                        </span>
-                      </td>
-                      <td className="py-3 px-3 font-mono font-bold text-slate-900">
-                        {m.memberId}
-                      </td>
-                      <td className="py-3 px-3 font-bold text-slate-800">
-                        {m.name}
-                      </td>
-                      <td className="py-3 px-3 text-slate-600">
-                        {m.planName}
-                      </td>
-                      <td className="py-3 px-3 text-slate-500">
-                        {new Date(m.joiningDate).toLocaleDateString('hi-IN', {
-                          day: '2-digit',
-                          month: 'short',
-                          year: 'numeric',
-                        })}
-                      </td>
-                      <td className="py-3 px-3">
+          ) : (() => {
+            const allMembers = [
+              ...referralsData.directMembers,
+              ...(referralsData.level2Members || []),
+              ...(referralsData.level3Members || []),
+            ];
+            return (
+              <>
+                {/* Mobile Stacked Cards (zero sideways scroll on phones) */}
+                <div className="md:hidden space-y-2.5">
+                  {allMembers.map((m, idx) => (
+                    <div
+                      key={`mob-${m.memberId}-${idx}`}
+                      className="rounded-2xl border border-slate-200 bg-slate-50/70 p-3 flex flex-col gap-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="font-extrabold text-[10px] bg-blue-100 text-blue-800 px-2 py-0.5 rounded-md shrink-0">
+                            L{m.level}
+                          </span>
+                          <span className="font-black text-xs text-slate-900 truncate">
+                            {m.name}
+                          </span>
+                        </div>
                         {m.status === 'approved' ? (
-                          <span className="text-[10px] font-black bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full">
+                          <span className="text-[10px] font-black bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full shrink-0">
                             VERIFIED
                           </span>
                         ) : (
-                          <span className="text-[10px] font-black bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full">
+                          <span className="text-[10px] font-black bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full shrink-0">
                             PENDING
                           </span>
                         )}
-                      </td>
-                    </tr>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-600">
+                        <span className="font-mono font-bold text-blue-800">{m.memberId}</span>
+                        <span className="tabular-nums text-slate-500">
+                          {new Date(m.joiningDate).toLocaleDateString('hi-IN', {
+                            day: '2-digit',
+                            month: 'short',
+                            year: 'numeric',
+                          })}
+                        </span>
+                      </div>
+                      <div className="text-[11px] font-semibold text-slate-600 truncate">
+                        {m.planName}
+                      </div>
+                    </div>
                   ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+                </div>
+
+                {/* Tablet & Desktop Table */}
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-slate-500 uppercase font-black tracking-wider text-[10px]">
+                        <th className="py-2.5 px-3">लेवल</th>
+                        <th className="py-2.5 px-3">मेंबर आईडी</th>
+                        <th className="py-2.5 px-3">सदस्य का नाम</th>
+                        <th className="py-2.5 px-3">प्लान</th>
+                        <th className="py-2.5 px-3">जॉइनिंग तारीख</th>
+                        <th className="py-2.5 px-3">स्टेटस</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 font-medium">
+                      {allMembers.map((m, idx) => (
+                        <tr key={`desk-${m.memberId}-${idx}`} className="hover:bg-slate-50/70 transition-colors">
+                          <td className="py-3 px-3">
+                            <span className="font-extrabold text-[10px] bg-blue-100 text-blue-800 px-2 py-0.5 rounded-md">
+                              L{m.level}
+                            </span>
+                          </td>
+                          <td className="py-3 px-3 font-mono font-bold text-slate-900">
+                            {m.memberId}
+                          </td>
+                          <td className="py-3 px-3 font-bold text-slate-800">
+                            {m.name}
+                          </td>
+                          <td className="py-3 px-3 text-slate-600">
+                            {m.planName}
+                          </td>
+                          <td className="py-3 px-3 text-slate-500 tabular-nums">
+                            {new Date(m.joiningDate).toLocaleDateString('hi-IN', {
+                              day: '2-digit',
+                              month: 'short',
+                              year: 'numeric',
+                            })}
+                          </td>
+                          <td className="py-3 px-3">
+                            {m.status === 'approved' ? (
+                              <span className="text-[10px] font-black bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full">
+                                VERIFIED
+                              </span>
+                            ) : (
+                              <span className="text-[10px] font-black bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full">
+                                PENDING
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            );
+          })()}
         </div>
       )}
 
       {/* ==================== TAB 3: MULTI-DEVICE LOGIN SECURITY ==================== */}
       {activeTab === 'devices' && (
-        <div className="mt-4 bg-white rounded-3xl p-5 sm:p-6 border border-slate-200 shadow-md space-y-4">
+        <div className="bg-white rounded-2xl sm:rounded-3xl p-4 sm:p-6 border border-slate-200 shadow-md space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200">
-            <div>
-              <h3 className="text-base sm:text-lg font-black text-slate-900 flex items-center gap-2">
-                <Smartphone className="w-5 h-5 text-blue-600" />
-                मल्टी-डिवाइस सुरक्षित लॉगिन (Multi-Device Security)
+            <div className="min-w-0">
+              <h3 className="text-sm sm:text-lg font-black text-slate-900 flex items-center gap-2">
+                <Smartphone className="w-5 h-5 text-blue-600 shrink-0" />
+                <span>मल्टी-डिवाइस सुरक्षित लॉगिन (Multi-Device Security)</span>
               </h3>
               <p className="text-xs text-slate-500 font-medium mt-0.5">
                 आप एक ही अकाउंट से अपने मोबाइल, लैपटॉप या टैबलेट में एक साथ सुरक्षित लॉगिन कर सकते हैं।
@@ -1465,9 +1448,9 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
             <button
               onClick={() => handleRevokeDevice(undefined, true)}
               disabled={isRevokingDevice || (user.activeDevices?.length || 0) <= 1}
-              className="px-3.5 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-black transition-all active:scale-95 disabled:opacity-50 flex items-center gap-1.5 self-start sm:self-auto"
+              className="px-3.5 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-black transition-all active:scale-95 disabled:opacity-50 flex items-center justify-center gap-1.5 w-full sm:w-auto shrink-0"
             >
-              <ShieldAlert className="w-3.5 h-3.5 text-rose-600" />
+              <ShieldAlert className="w-3.5 h-3.5 text-rose-600 shrink-0" />
               <span>अन्य सभी डिवाइस से लॉगआउट करें</span>
             </button>
           </div>
@@ -1480,7 +1463,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
           )}
 
           {/* Device Sessions List */}
-          <div className="space-y-3">
+          <div className="space-y-2.5 sm:space-y-3">
             {(user.activeDevices && user.activeDevices.length > 0
               ? user.activeDevices
               : [
@@ -1499,13 +1482,13 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
               return (
                 <div
                   key={dev.deviceId || i}
-                  className={`p-3.5 sm:p-4 rounded-2xl border flex items-center justify-between gap-3 transition-all ${
+                  className={`p-3 sm:p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 transition-all min-w-0 ${
                     isCurrent
                       ? 'bg-blue-50/70 border-blue-200 shadow-xs'
                       : 'bg-slate-50 border-slate-200 hover:bg-slate-100'
                   }`}
                 >
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-start sm:items-center gap-3 min-w-0 flex-1">
                     <div
                       className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
                         isCurrent ? 'bg-blue-600 text-white' : 'bg-slate-200 text-slate-700'
@@ -1517,9 +1500,9 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                         <Smartphone className="w-5 h-5" />
                       )}
                     </div>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <p className="text-xs sm:text-sm font-extrabold text-slate-900">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                        <p className="text-xs sm:text-sm font-extrabold text-slate-900 break-words">
                           {dev.deviceName || 'Authorized Device'}
                         </p>
                         {isCurrent && (
@@ -1562,15 +1545,15 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
 
       {/* ==================== TAB 4: CHAT WITH ADMIN / SUPPORT DESK ==================== */}
       {activeTab === 'chat' && (
-        <div className="mt-4 bg-white rounded-3xl border border-slate-200 shadow-md overflow-hidden flex flex-col h-[480px]">
-          <div className="bg-slate-900 px-4 py-3 text-white flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <div className="w-2.5 h-2.5 rounded-full bg-emerald-400" />
-              <span className="font-black text-xs sm:text-sm">
-                EmoneyO आधिकारिक सपोर्ट डेस्क (Official Support)
+        <div className="bg-white rounded-2xl sm:rounded-3xl border border-slate-200 shadow-md overflow-hidden flex flex-col h-[56dvh] min-h-[340px] max-h-[540px]">
+          <div className="bg-slate-900 px-3.5 sm:px-4 py-3 text-white flex flex-wrap items-center justify-between gap-1.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-2.5 h-2.5 rounded-full bg-emerald-400 shrink-0" />
+              <span className="font-black text-xs sm:text-sm truncate">
+                EmoneyO आधिकारिक सपोर्ट डेस्क
               </span>
             </div>
-            <span className="text-[10px] text-slate-400">
+            <span className="text-[10px] text-slate-300 font-mono truncate">
               newuserhelpline@gmail.com
             </span>
           </div>
@@ -1760,15 +1743,15 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
               placeholder="सपोर्ट के लिए संदेश लिखें..."
               value={chatInput}
               onChange={(e) => setChatInput(e.target.value)}
-              className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
+              className="min-w-0 flex-1 px-3 py-2.5 rounded-xl border border-slate-300 text-xs font-medium text-slate-900 bg-white focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
             />
             <button
               type="submit"
               disabled={isSendingChat || (!chatInput.trim() && !chatImage && !chatVideo && !chatLink.trim())}
-              className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold text-xs rounded-xl shadow-md transition-all flex items-center gap-1.5 shrink-0"
+              className="px-3 sm:px-4 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold text-xs rounded-xl shadow-md transition-all flex items-center gap-1.5 shrink-0"
             >
-              <Send className="w-3.5 h-3.5" />
-              <span>भेजें</span>
+              <Send className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden min-[380px]:inline">भेजें</span>
             </button>
           </form>
         </div>
@@ -1776,8 +1759,8 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
 
       {/* ==================== 3D ATTRACTIVE FRAME SELECTION MODAL ==================== */}
       {showFrameModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/80 backdrop-blur-xs">
-          <div className="bg-white rounded-3xl shadow-2xl max-w-lg w-full overflow-hidden flex flex-col border border-slate-200 animate-in zoom-in-95">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-950/85">
+          <div className="bg-white text-slate-900 rounded-2xl sm:rounded-3xl shadow-2xl max-w-lg w-full overflow-hidden flex flex-col border border-slate-200 animate-in zoom-in-95">
             <div className="bg-gradient-to-r from-blue-700 via-indigo-600 to-purple-700 px-5 py-4 text-white flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Sparkles className="w-5 h-5 text-amber-300" />
@@ -1930,7 +1913,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
 
       {/* Zoom Media Modal */}
       {previewMediaModal && (
-        <div className="fixed inset-0 z-70 flex items-center justify-center p-3 bg-black/90 backdrop-blur-md">
+        <div className="fixed inset-0 z-70 flex items-center justify-center p-3 bg-black/92">
           <div className="relative max-w-2xl w-full bg-slate-900 rounded-2xl p-3 flex flex-col items-center">
             <button
               onClick={() => setPreviewMediaModal(null)}
@@ -1958,8 +1941,8 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
 
       {/* ==================== EDIT PROFILE MODAL ==================== */}
       {isEditingProfile && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/80 backdrop-blur-xs">
-          <div className="bg-white rounded-3xl shadow-2xl max-w-lg w-full overflow-hidden flex flex-col border border-slate-200 animate-in fade-in">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-950/85">
+          <div className="bg-white text-slate-900 rounded-2xl sm:rounded-3xl shadow-2xl max-w-lg w-full overflow-hidden flex flex-col border border-slate-200 animate-in fade-in">
             <div className="bg-gradient-to-r from-blue-700 to-indigo-700 px-5 py-4 text-white flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Edit3 className="w-5 h-5 text-amber-300" />
@@ -2180,8 +2163,8 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
 
       {/* ==================== SUBMIT PAYMENT UTR & PROOF MODAL ==================== */}
       {showUtrModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-950/85 backdrop-blur-xs overflow-y-auto">
-          <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full my-auto overflow-hidden flex flex-col border border-slate-200 max-h-[92vh] animate-in zoom-in-95 duration-200">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-950/88 overflow-y-auto">
+          <div className="bg-white text-slate-900 rounded-2xl sm:rounded-3xl shadow-2xl max-w-md w-full my-auto overflow-hidden flex flex-col border border-slate-200 max-h-[92dvh] animate-in zoom-in-95 duration-200">
             <div className="bg-gradient-to-r from-blue-700 via-indigo-700 to-slate-900 px-5 py-4 text-white flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-xl bg-amber-400 text-slate-950 flex items-center justify-center shrink-0">
@@ -2233,21 +2216,11 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
               )}
 
               {utrSuccessMsg && (
-                <div className="p-3 bg-emerald-50 border border-emerald-300 rounded-2xl text-emerald-800 text-xs font-bold space-y-2">
+                <div className="p-3 bg-emerald-50 border border-emerald-300 rounded-2xl text-emerald-800 text-xs font-bold">
                   <div className="flex items-start gap-2">
                     <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                     <span>{utrSuccessMsg}</span>
                   </div>
-                  {serverConnected === false && (
-                    <button
-                      type="button"
-                      onClick={() => handleCopyUserSyncCode(user)}
-                      className="w-full py-2 px-3 bg-amber-600 hover:bg-amber-700 text-white font-black text-xs rounded-xl flex items-center justify-center gap-1.5"
-                    >
-                      {copiedSyncCode ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                      <span>{copiedSyncCode ? 'SS सिंक कोड कॉपी हो गया! एडमिन को भेजें' : 'एडमिन के लिए SS सिंक कोड कॉपी करें'}</span>
-                    </button>
-                  )}
                 </div>
               )}
 

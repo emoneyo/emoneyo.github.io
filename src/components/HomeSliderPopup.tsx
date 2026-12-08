@@ -44,7 +44,7 @@ export const HomeSliderPopup: React.FC<HomeSliderPopupProps> = ({ photos, isHome
 
   return (
     <div
-      className="fixed inset-0 z-60 flex items-center justify-center p-3 sm:p-6 bg-slate-950/75 backdrop-blur-xs"
+      className="fixed inset-0 z-60 flex items-center justify-center p-3 sm:p-6 bg-slate-950/85"
       onClick={() => setDismissed(true)}
     >
       {/* Container dynamically shrink-wraps to natural photo dimensions with zoom-out-in effect */}

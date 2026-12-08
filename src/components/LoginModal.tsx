@@ -233,8 +233,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-900/75 backdrop-blur-xs animate-in fade-in duration-200">
-      <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full overflow-hidden flex flex-col border border-slate-200 border-t-4 border-t-blue-600 max-h-[92dvh]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-950/85 animate-in fade-in duration-200">
+      <div className="bg-white text-slate-900 card-3d-light rounded-2xl shadow-2xl max-w-md w-full overflow-hidden flex flex-col border border-slate-200 border-t-4 border-t-blue-600 max-h-[92dvh]">
         {/* Crisp Single-Elevation Header */}
         <div className="bg-white px-3.5 sm:px-5 py-3 sm:py-4 border-b border-slate-200 flex items-start justify-between gap-2.5 sm:gap-3 shrink-0">
           <div className="flex items-center gap-3 min-w-0">

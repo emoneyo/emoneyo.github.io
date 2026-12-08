@@ -112,15 +112,18 @@ export const EmoLogo: React.FC<EmoLogoProps> = ({
     );
   }
 
-  // Default navbar variant - identical unified look across every phone, tablet, and desktop
+  // Default navbar variant - crisp contrast & 3D metallic emblem rim across all screens
   return (
     <div className={`flex items-center gap-2 select-none shrink-0 ${className}`}>
-      {renderEmblem(size || 38, 'ring-1 ring-amber-400/80 shadow-sm')}
+      {renderEmblem(
+        size || 38,
+        'ring-2 ring-amber-400/85 shadow-[0_3px_0_#78350f,0_6px_14px_rgba(245,158,11,0.3)]'
+      )}
       <div className="flex flex-col leading-none">
-        <span className="font-black text-base min-[380px]:text-lg sm:text-xl tracking-tight rainbow-text">
+        <span className="font-black text-base min-[380px]:text-lg sm:text-xl tracking-tight rainbow-text whitespace-nowrap">
           EmoneyO
         </span>
-        <span className="hidden min-[380px]:block text-[9px] sm:text-[10px] font-bold text-slate-500 tracking-tight mt-0.5 whitespace-nowrap">
+        <span className="hidden min-[400px]:block text-[9px] sm:text-[9.5px] font-bold text-slate-300 tracking-tight mt-0.5 whitespace-nowrap">
           EARN MONEY ONLINE
         </span>
       </div>

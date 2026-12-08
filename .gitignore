@@ -10,5 +10,7 @@ coverage/
 
 # Private runtime database, separated member vaults & uploaded chat screenshots
 server-data.json
+server-data.backup.json
+server-data*.tmp
 server-vaults/
 public/assets/aistudio/

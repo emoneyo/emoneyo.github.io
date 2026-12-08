@@ -14,6 +14,62 @@ import {
   AvatarFrameType,
   FormResponseRecord,
 } from '../types';
+import {
+  submitRegistrationToCloud,
+  fetchPublicMemberProfileFromCloud,
+  type CloudRegistrationInput,
+} from './firestoreDb';
+
+async function pushCloudRegistrationSafe(
+  input: CloudRegistrationInput,
+  timeoutMs = 5500
+): Promise<{ success: boolean; responseId: string; quotaExceeded?: boolean; error?: string }> {
+  const submitPromise = submitRegistrationToCloud(input).catch((err) => ({
+    success: false,
+    responseId: input.responseId,
+    error: err instanceof Error ? err.message : String(err),
+  }));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<{
+    success: boolean;
+    responseId: string;
+    error: string;
+  }>((resolve) => {
+    timer = setTimeout(
+      () => resolve({ success: false, responseId: input.responseId, error: 'cloud_timeout' }),
+      timeoutMs
+    );
+  });
+  try {
+    return await Promise.race([submitPromise, timeoutPromise]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function mergePublicCloudStatus(user: User, cloudPub: Awaited<ReturnType<typeof fetchPublicMemberProfileFromCloud>>): User {
+  if (!cloudPub) return user;
+  const localTs = String(user.statusUpdatedAt || user.registrationDate || '');
+  const cloudTs = String(cloudPub.statusUpdatedAt || '');
+  const statusDiffers =
+    cloudPub.verificationStatus !== user.verificationStatus ||
+    Boolean(cloudPub.isBanned) !== Boolean(user.isBanned);
+  if (!statusDiffers) return user;
+  const cloudIsNewer =
+    (cloudTs && (!localTs || cloudTs >= localTs)) ||
+    (user.verificationStatus === 'pending' &&
+      (cloudPub.verificationStatus === 'approved' || cloudPub.verificationStatus === 'rejected')) ||
+    (cloudPub.isBanned && !user.isBanned);
+  if (!cloudIsNewer) return user;
+  return {
+    ...user,
+    verificationStatus: cloudPub.verificationStatus,
+    canShareReferral: cloudPub.verificationStatus === 'approved',
+    isBanned: Boolean(cloudPub.isBanned),
+    statusUpdatedAt: cloudPub.statusUpdatedAt || user.statusUpdatedAt,
+    rejectionReason: cloudPub.verificationStatus === 'rejected' ? user.rejectionReason : undefined,
+  };
+}
 
 // Default EmoneyO Settings
 const defaultSettings: SystemSettings = {
@@ -950,10 +1006,6 @@ export function buildReferralLink(memberId: string): string {
   if (typeof window === 'undefined') return `?ref=${encodeURIComponent(memberId)}`;
   const url = new URL(`${window.location.origin}${window.location.pathname}`);
   url.searchParams.set('ref', memberId);
-  const remoteBase = getRemoteApiBaseUrl();
-  if (remoteBase && remoteBase !== window.location.origin) {
-    url.searchParams.set('api', remoteBase);
-  }
   return url.toString();
 }
 
@@ -1058,8 +1110,10 @@ async function safeFetch(url: string, options?: RequestInit): Promise<any> {
     const timeoutMs = method === 'GET' ? 16000 : 28000;
     const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
     try {
+      const isRemoteCall = url.startsWith('/api/') && Boolean(getRemoteApiBaseUrl());
       const res = await fetch(resolveApiUrl(url), {
         ...options,
+        mode: isRemoteCall ? 'cors' : options?.mode,
         headers,
         signal: options?.signal || controller?.signal,
       });
@@ -1149,6 +1203,23 @@ export const api = {
         (u.username && u.username.toUpperCase() === cleanHandle)
     );
     if (!found) {
+      const cloudSponsor = await fetchPublicMemberProfileFromCloud(trimmed).catch(() => null);
+      if (cloudSponsor) {
+        return {
+          success: true,
+          sponsor: {
+            memberId: cloudSponsor.memberId,
+            username: cloudSponsor.username,
+            name: cloudSponsor.name,
+            status: cloudSponsor.verificationStatus,
+            planId: 'normal_10',
+            planName: cloudSponsor.planName || 'EmoneyO Member',
+            planAmount: cloudSponsor.planAmount ?? 10,
+            profilePic: cloudSponsor.profilePic || '',
+            avatarFrame: cloudSponsor.avatarFrame || 'rainbow_vortex',
+          },
+        };
+      }
       return {
         success: false,
         message: 'यह स्पॉन्सर आईडी मान्य नहीं है। कृपया सही स्पॉन्सर आईडी दर्ज करें या खुद रजिस्टर करके अपना आईडी कार्ड बनाएं।',
@@ -1220,6 +1291,7 @@ export const api = {
     user?: User;
     responseId?: string;
     deliveryStatus?: 'server_synced' | 'local_queued';
+    cloudSynced?: boolean;
     fromLocalFallback?: boolean;
     message?: string;
   }> {
@@ -1267,6 +1339,10 @@ export const api = {
           paymentScreenshot: normalizedPayload.paymentScreenshot,
         });
         const dev = normalizedPayload.deviceInfo;
+        const devSummary = dev
+          ? `${dev.deviceName || dev.deviceType || 'Device'} · ${dev.browser || 'Browser'} (${dev.os || 'OS'})`
+          : undefined;
+        const originHost = typeof window !== 'undefined' ? window.location.origin : undefined;
         upsertLocalResponse({
           responseId: respId,
           memberId: enrichedUser.memberId,
@@ -1287,12 +1363,40 @@ export const api = {
           hasScreenshot: Boolean(normalizedPayload.paymentScreenshot || enrichedUser.paymentScreenshot),
           paymentScreenshot: normalizedPayload.paymentScreenshot || enrichedUser.paymentScreenshot,
           verificationStatus: enrichedUser.verificationStatus,
-          deviceSummary: dev
-            ? `${dev.deviceName || dev.deviceType || 'Device'} · ${dev.browser || 'Browser'} (${dev.os || 'OS'})`
-            : undefined,
-          sourceHost: typeof window !== 'undefined' ? window.location.origin : undefined,
+          deviceSummary: devSummary,
+          sourceHost: originHost,
           seenByAdmin: false,
         });
+        const cloudRes = await pushCloudRegistrationSafe(
+          {
+            responseId: respId,
+            memberId: enrichedUser.memberId,
+            submissionType: 'registration',
+            submittedAt: enrichedUser.registrationDate || new Date().toISOString(),
+            name: enrichedUser.name,
+            username: enrichedUser.username,
+            email: enrichedUser.email,
+            phone: enrichedUser.phone,
+            sponsorId: enrichedUser.sponsorId,
+            sponsorName: enrichedUser.sponsorName,
+            planId: enrichedUser.planId,
+            planName: enrichedUser.planName,
+            planAmount: enrichedUser.planAmount,
+            paymentAddress: enrichedUser.paymentAddress,
+            accountHolderType: enrichedUser.accountHolderType || 'self',
+            utrNumber: enrichedUser.utrNumber,
+            hasScreenshot: Boolean(normalizedPayload.paymentScreenshot || enrichedUser.paymentScreenshot),
+            paymentScreenshot: normalizedPayload.paymentScreenshot || enrichedUser.paymentScreenshot,
+            profilePic: enrichedUser.profilePic || normalizedPayload.profilePic,
+            personalQrLink: enrichedUser.personalQrLink || normalizedPayload.personalQrLink,
+            avatarFrame: enrichedUser.avatarFrame || normalizedPayload.avatarFrame,
+            securityQuestion: enrichedUser.securityQuestion || normalizedPayload.securityQuestion,
+            deviceSummary: devSummary,
+            sourceHost: originHost,
+            registeredBySponsor: false,
+          },
+          4500
+        );
         await this.recordAuditLog({
           eventType: 'registration',
           status: 'success',
@@ -1300,15 +1404,18 @@ export const api = {
           memberName: enrichedUser.name,
           email: enrichedUser.email,
           phone: enrichedUser.phone,
-          reason: `रजिस्ट्रेशन सर्वर व लोकल वॉल्ट में सुरक्षित सेव (${respId})`,
+          reason: cloudRes.success
+            ? `रजिस्ट्रेशन सर्वर व क्लाउड डेटाबेस दोनों में सुरक्षित सेव (${respId})`
+            : `रजिस्ट्रेशन सर्वर व लोकल वॉल्ट में सुरक्षित सेव (${respId})`,
           deviceInfo: normalizedPayload.deviceInfo,
-          source: 'server',
+          source: cloudRes.success ? 'cloud' : 'server',
         });
         return {
           ...data,
           user: enrichedUser,
           responseId: respId,
           deliveryStatus: 'server_synced',
+          cloudSynced: cloudRes.success,
         };
       }
 
@@ -1418,6 +1525,11 @@ export const api = {
       localStorage.setItem('emo_active_session_id', sessionId);
 
       const dev = payload.deviceInfo;
+      const devSummary = dev
+        ? `${dev.deviceName || dev.deviceType || 'Device'} · ${dev.browser || 'Browser'} (${dev.os || 'OS'})`
+        : undefined;
+      const originHost = typeof window !== 'undefined' ? window.location.origin : undefined;
+
       upsertLocalResponse({
         responseId: localRespId,
         memberId: newUser.memberId,
@@ -1438,29 +1550,64 @@ export const api = {
         hasScreenshot: Boolean(newUser.paymentScreenshot),
         paymentScreenshot: newUser.paymentScreenshot,
         verificationStatus: 'pending',
-        deviceSummary: dev
-          ? `${dev.deviceName || dev.deviceType || 'Device'} · ${dev.browser || 'Browser'} (${dev.os || 'OS'})`
-          : undefined,
-        sourceHost: typeof window !== 'undefined' ? window.location.origin : undefined,
+        deviceSummary: devSummary,
+        sourceHost: originHost,
         seenByAdmin: false,
       });
 
-      // Keep tracked in INCOMPLETE_REGS as 'local_only' so restore() prompts user to retry server sync!
-      addIncompleteReg({
-        tempId,
-        createdAt: new Date().toISOString(),
-        reason: 'सर्वर नेटवर्क अनुपलब्ध होने के कारण केवल लोकल डिवाइस में सेव (Server Sync Pending)',
-        status: 'local_only',
-        payload,
-        user: newUser,
-      });
+      // Automatically push complete registration form directly to Firebase Cloud Firestore
+      // so Admin Panel receives it instantaneously even from static GitHub Pages or when Express is asleep!
+      const cloudRes = await pushCloudRegistrationSafe(
+        {
+          responseId: localRespId,
+          memberId: newUser.memberId,
+          submissionType: 'registration',
+          submittedAt: newUser.registrationDate,
+          name: newUser.name,
+          username: newUser.username,
+          email: newUser.email,
+          phone: newUser.phone,
+          sponsorId: newUser.sponsorId,
+          sponsorName: newUser.sponsorName,
+          planId: newUser.planId,
+          planName: newUser.planName,
+          planAmount: newUser.planAmount,
+          paymentAddress: newUser.paymentAddress,
+          accountHolderType: newUser.accountHolderType || 'self',
+          utrNumber: newUser.utrNumber,
+          hasScreenshot: Boolean(newUser.paymentScreenshot),
+          paymentScreenshot: newUser.paymentScreenshot,
+          profilePic: newUser.profilePic,
+          personalQrLink: newUser.personalQrLink,
+          avatarFrame: newUser.avatarFrame,
+          securityQuestion: newUser.securityQuestion,
+          deviceSummary: devSummary,
+          sourceHost: originHost,
+          registeredBySponsor: false,
+        },
+        7500
+      );
+
+      if (cloudRes.success) {
+        removeIncompleteReg(tempId);
+      } else {
+        // Offline / blocked: keep queued in INCOMPLETE_REGS so auto-retry pushes once online
+        addIncompleteReg({
+          tempId,
+          createdAt: new Date().toISOString(),
+          reason: 'नेटवर्क अनुपलब्ध होने के कारण लोकल डिवाइस में सेव (Auto Cloud Sync Pending)',
+          status: 'local_only',
+          payload,
+          user: newUser,
+        });
+      }
 
       const msgs = getLocalMessages();
       msgs.push({
         id: `msg-${Date.now()}`,
         memberId: newUser.memberId,
         sender: 'admin',
-        text: `नमस्ते ${newUser.name}! EmoneyO (EARN MONEY ONLINE) में आपका स्वागत है। आपका मेंबर आईडी है: ${newUser.memberId} (रिस्पॉन्स ID: ${localRespId})। आपका पेमेंट स्क्रीनशॉट एडमिन वेरिफिकेशन के लिए सबमिट हो गया है।`,
+        text: `नमस्ते ${newUser.name}! EmoneyO (EARN MONEY ONLINE) में आपका स्वागत है। आपका मेंबर आईडी है: ${newUser.memberId} (रिस्पॉन्स ID: ${localRespId})। आपका पूरा रजिस्ट्रेशन फॉर्म व पेमेंट प्रूफ एडमिन पैनल के लिए भेज दिया गया है।`,
         timestamp: new Date().toISOString(),
         read: false,
       });
@@ -1468,24 +1615,29 @@ export const api = {
 
       await this.recordAuditLog({
         eventType: 'registration',
-        status: 'incomplete',
+        status: cloudRes.success ? 'success' : 'incomplete',
         memberId: newUser.memberId,
         memberName: newUser.name,
         email: newUser.email,
         phone: newUser.phone,
-        reason: `सर्वर सिंक विफल — लोकल कैश में सुरक्षित (${localRespId})`,
+        reason: cloudRes.success
+          ? `क्लाउड डेटाबेस (Firestore) में सीधा सुरक्षित सिंक (${localRespId})`
+          : `ऑफ़लाइन मोड — लोकल कैश में सुरक्षित, नेटवर्क पर ऑटो-सिंक होगा (${localRespId})`,
         deviceInfo: payload.deviceInfo,
-        source: 'local_fallback',
+        source: cloudRes.success ? 'cloud' : 'local_fallback',
       });
 
       return {
         success: true,
-        message: 'रजिस्ट्रेशन लोकल स्टोरेज में सुरक्षित है — सर्वर सिंक रीट्राई के लिए तैयार।',
+        message: cloudRes.success
+          ? '🎉 रजिस्ट्रेशन सफलतापूर्वक पूरा हुआ! आपका पूरा फॉर्म सीधे एडमिन पैनल डेटाबेस में पहुँच गया है।'
+          : 'रजिस्ट्रेशन लोकल स्टोरेज में सुरक्षित है — इंटरनेट जुड़ते ही ऑटो-सिंक हो जाएगा।',
         sessionId,
         user: newUser,
         responseId: localRespId,
-        deliveryStatus: 'local_queued',
-        fromLocalFallback: true,
+        deliveryStatus: cloudRes.success ? 'server_synced' : 'local_queued',
+        cloudSynced: cloudRes.success,
+        fromLocalFallback: !cloudRes.success,
       };
     }
   },
@@ -1546,6 +1698,7 @@ export const api = {
           securityAnswer: payload.securityAnswer,
           paymentScreenshot: payload.paymentScreenshot,
         });
+        const originHost = typeof window !== 'undefined' ? window.location.origin : undefined;
         upsertLocalResponse({
           responseId: respId,
           memberId: fullMemberObj.memberId,
@@ -1565,9 +1718,35 @@ export const api = {
           hasScreenshot: Boolean(payload.paymentScreenshot),
           paymentScreenshot: payload.paymentScreenshot,
           verificationStatus: 'pending',
-          sourceHost: typeof window !== 'undefined' ? window.location.origin : undefined,
+          sourceHost: originHost,
           seenByAdmin: false,
         });
+        const cloudRes = await pushCloudRegistrationSafe(
+          {
+            responseId: respId,
+            memberId: fullMemberObj.memberId,
+            submissionType: 'sponsor_join',
+            submittedAt: fullMemberObj.registrationDate,
+            name: fullMemberObj.name,
+            username: fullMemberObj.username,
+            email: cleanEmail,
+            phone: cleanPhone,
+            sponsorId: payload.sponsorMemberId.trim().toUpperCase(),
+            sponsorName: fullMemberObj.sponsorName || 'EmoneyO Sponsor',
+            planId: payload.planId,
+            planName: fullMemberObj.planName || payload.planId,
+            planAmount: fullMemberObj.planAmount || 0,
+            paymentAddress: payload.paymentAddress.trim(),
+            accountHolderType: payload.accountHolderType || 'self',
+            hasScreenshot: Boolean(payload.paymentScreenshot),
+            paymentScreenshot: payload.paymentScreenshot,
+            avatarFrame: payload.avatarFrame || 'rainbow_vortex',
+            securityQuestion: payload.securityQuestion,
+            sourceHost: originHost,
+            registeredBySponsor: true,
+          },
+          4500
+        );
         await this.recordAuditLog({
           eventType: 'sponsor_join',
           status: 'success',
@@ -1576,7 +1755,7 @@ export const api = {
           email: fullMemberObj.email,
           phone: fullMemberObj.phone,
           reason: `स्पॉन्सर ${payload.sponsorMemberId} द्वारा जोड़ा गया (${respId})`,
-          source: 'server',
+          source: cloudRes.success ? 'cloud' : 'server',
         });
         return { ...res, member: fullMemberObj, responseId: respId, deliveryStatus: 'server_synced' };
       }
@@ -1640,6 +1819,7 @@ export const api = {
       (newUser as any).securityAnswer = (payload.securityAnswer || 'delhi').trim().toLowerCase();
       users.push(newUser);
       saveLocalUsers(users);
+      const originHost = typeof window !== 'undefined' ? window.location.origin : undefined;
       upsertLocalResponse({
         responseId: localRespId,
         memberId: newUser.memberId,
@@ -1659,33 +1839,65 @@ export const api = {
         hasScreenshot: Boolean(payload.paymentScreenshot),
         paymentScreenshot: payload.paymentScreenshot,
         verificationStatus: 'pending',
-        sourceHost: typeof window !== 'undefined' ? window.location.origin : undefined,
+        sourceHost: originHost,
         seenByAdmin: false,
       });
-      addIncompleteReg({
-        tempId: `pending-sponsor-${memberId}`,
-        createdAt: nowIso,
-        reason: `स्पॉन्सर ${payload.sponsorMemberId} द्वारा जोड़ा गया — सर्वर सिंक प्रतीक्षारत`,
-        status: 'local_only',
-        payload: normalizedPayload,
-        user: newUser,
-      });
+      const cloudRes = await pushCloudRegistrationSafe(
+        {
+          responseId: localRespId,
+          memberId: newUser.memberId,
+          submissionType: 'sponsor_join',
+          submittedAt: nowIso,
+          name: newUser.name,
+          username: newUser.username,
+          email: cleanEmail,
+          phone: cleanPhone,
+          sponsorId: newUser.sponsorId,
+          sponsorName: newUser.sponsorName,
+          planId: newUser.planId,
+          planName: newUser.planName,
+          planAmount: newUser.planAmount,
+          paymentAddress: newUser.paymentAddress,
+          accountHolderType: newUser.accountHolderType || 'self',
+          hasScreenshot: Boolean(payload.paymentScreenshot),
+          paymentScreenshot: payload.paymentScreenshot,
+          avatarFrame: newUser.avatarFrame,
+          securityQuestion: newUser.securityQuestion,
+          sourceHost: originHost,
+          registeredBySponsor: true,
+        },
+        7500
+      );
+      if (!cloudRes.success) {
+        addIncompleteReg({
+          tempId: `pending-sponsor-${memberId}`,
+          createdAt: nowIso,
+          reason: `स्पॉन्सर ${payload.sponsorMemberId} द्वारा जोड़ा गया — क्लाउड सिंक प्रतीक्षारत`,
+          status: 'local_only',
+          payload: normalizedPayload,
+          user: newUser,
+        });
+      }
       await this.recordAuditLog({
         eventType: 'sponsor_join',
-        status: 'incomplete',
+        status: cloudRes.success ? 'success' : 'incomplete',
         memberId: newUser.memberId,
         memberName: newUser.name,
         email: cleanEmail,
         phone: cleanPhone,
-        reason: `स्पॉन्सर ${payload.sponsorMemberId} द्वारा लोकल में जोड़ा गया (${localRespId})`,
-        source: 'local_fallback',
+        reason: cloudRes.success
+          ? `स्पॉन्सर ${payload.sponsorMemberId} द्वारा क्लाउड डेटाबेस में जोड़ा गया (${localRespId})`
+          : `स्पॉन्सर ${payload.sponsorMemberId} द्वारा लोकल में जोड़ा गया (${localRespId})`,
+        source: cloudRes.success ? 'cloud' : 'local_fallback',
       });
       return {
         success: true,
         member: newUser,
         responseId: localRespId,
-        deliveryStatus: 'local_queued',
-        message: 'नया मेंबर सफलतापूर्वक जोड़ा गया!',
+        deliveryStatus: cloudRes.success ? 'server_synced' : 'local_queued',
+        message: cloudRes.success
+          ? 'नया मेंबर सफलतापूर्वक जोड़ा गया और फॉर्म सीधे एडमिन पैनल में भेज दिया गया!'
+          : 'नया मेंबर सुरक्षित जोड़ा गया — नेटवर्क जुड़ते ही ऑटो-सिंक हो जाएगा!',
       };
     }
   },
@@ -1789,10 +2001,7 @@ export const api = {
         });
         return {
           success: false,
-          message:
-            isStaticHost && !getRemoteApiBaseUrl()
-              ? 'यह आईडी इस ब्राउज़र में नहीं मिली। कृपया सुनिश्चित करें कि सेंट्रल सर्वर (VITE_API_BASE_URL) जुड़ा हुआ है या सही आईडी/मोबाइल दर्ज करें।'
-              : 'यूजर आईडी या पासवर्ड गलत है।',
+          message: 'यूजर आईडी या पासवर्ड गलत है। कृपया सही विवरण दर्ज करें।',
         };
       }
       if ((user as any).password && (user as any).password !== cleanPwd) {
@@ -1807,6 +2016,13 @@ export const api = {
           source: 'local_fallback',
         });
         return { success: false, message: 'पासवर्ड अमान्य है। कृपया पुनः प्रयास करें।' };
+      }
+
+      if (user.isBanned) {
+        return {
+          success: false,
+          message: `आपका अकाउंट एडमिन द्वारा निलंबित (Banned) कर दिया गया है।${user.banReason ? ` कारण: ${user.banReason}` : ''}`,
+        };
       }
 
       const sessionId = `sess-${Date.now()}`;
@@ -1870,6 +2086,15 @@ export const api = {
         body: JSON.stringify({ memberId, sessionId }),
       });
     } catch {
+      const users = getLocalUsers();
+      const match = users.find((u) => u.memberId.toUpperCase() === memberId.trim().toUpperCase());
+      if (match?.isBanned) {
+        return {
+          valid: false,
+          reason: 'account_banned',
+          message: `आपका अकाउंट एडमिन द्वारा निलंबित (Banned) कर दिया गया है।${match.banReason ? ` कारण: ${match.banReason}` : ''}`,
+        };
+      }
       return { valid: true };
     }
   },
@@ -2087,14 +2312,17 @@ export const api = {
     }
   },
 
-  // 6. Get Profile (Self-healing across Express -> localStorage)
+  // 6. Get Profile (Self-healing across Express -> Firestore public status -> localStorage)
   async getProfile(memberId: string): Promise<{ success: boolean; user?: User; message?: string }> {
     const cleanId = memberId.trim().toUpperCase();
+    const cloudPubPromise = fetchPublicMemberProfileFromCloud(cleanId).catch(() => null);
     try {
       const res = await safeFetch(`/api/user/profile/${encodeURIComponent(cleanId)}`);
       if (res?.success && res.user) {
-        upsertLocalUser(res.user);
-        return res;
+        const cloudPub = await cloudPubPromise;
+        const merged = mergePublicCloudStatus(res.user, cloudPub);
+        upsertLocalUser(merged);
+        return { ...res, user: merged };
       }
     } catch {
       // fallback below
@@ -2105,17 +2333,23 @@ export const api = {
     const localMatch = users.find((u) => u.memberId.toUpperCase() === cleanId);
 
     if (localMatch) {
+      const cloudPub = await cloudPubPromise;
       // Silently re-hydrate current server container without changing active session ID
       try {
         const restored = await this.cloudRestoreLogin(localMatch, undefined, true);
         if (restored?.success && restored.user) {
-          upsertLocalUser(restored.user);
-          return { success: true, user: restored.user };
+          const merged = mergePublicCloudStatus(restored.user, cloudPub);
+          upsertLocalUser(merged);
+          return { success: true, user: merged };
         }
       } catch {
         // keep resilient if offline
       }
-      return { success: true, user: localMatch };
+      const mergedLocal = mergePublicCloudStatus(localMatch, cloudPub);
+      if (mergedLocal !== localMatch) {
+        upsertLocalUser(mergedLocal);
+      }
+      return { success: true, user: mergedLocal };
     }
 
     return { success: false, message: 'यूजर नहीं मिला।' };
@@ -2215,11 +2449,13 @@ export const api = {
       if (res?.success && res.user) {
         const respId: string = res.responseId || generateLocalResponseId(getLocalResponses());
         upsertLocalUser(res.user, { paymentScreenshot: payload.paymentScreenshot });
+        const submittedAtIso = new Date().toISOString();
+        const originHost = typeof window !== 'undefined' ? window.location.origin : undefined;
         upsertLocalResponse({
           responseId: respId,
           memberId: res.user.memberId,
           submissionType: 'payment_utr',
-          submittedAt: new Date().toISOString(),
+          submittedAt: submittedAtIso,
           name: res.user.name,
           username: res.user.username,
           email: res.user.email,
@@ -2235,9 +2471,35 @@ export const api = {
           hasScreenshot: Boolean(payload.paymentScreenshot),
           paymentScreenshot: payload.paymentScreenshot,
           verificationStatus: res.user.verificationStatus,
-          sourceHost: typeof window !== 'undefined' ? window.location.origin : undefined,
+          sourceHost: originHost,
           seenByAdmin: false,
         });
+        const cloudRes = await pushCloudRegistrationSafe(
+          {
+            responseId: `UTR-${res.user.memberId}-${Date.now().toString(36)}`,
+            memberId: res.user.memberId,
+            submissionType: 'payment_utr',
+            submittedAt: submittedAtIso,
+            name: res.user.name,
+            username: res.user.username,
+            email: res.user.email,
+            phone: res.user.phone,
+            sponsorId: res.user.sponsorId,
+            sponsorName: res.user.sponsorName,
+            planId: res.user.planId,
+            planName: res.user.planName,
+            planAmount: res.user.planAmount,
+            paymentAddress: res.user.paymentAddress,
+            accountHolderType: res.user.accountHolderType || 'self',
+            utrNumber: cleanUtr,
+            hasScreenshot: Boolean(payload.paymentScreenshot),
+            paymentScreenshot: payload.paymentScreenshot,
+            profilePic: res.user.profilePic,
+            avatarFrame: res.user.avatarFrame,
+            sourceHost: originHost,
+          },
+          4500
+        );
         await this.recordAuditLog({
           eventType: 'verification',
           status: 'pending',
@@ -2246,7 +2508,7 @@ export const api = {
           email: res.user.email,
           phone: res.user.phone,
           reason: `Payment UTR (${cleanUtr}) और पेमेंट प्रूफ स्क्रीनशॉट एडमिन Pending में भेजा गया (${respId})`,
-          source: 'server',
+          source: cloudRes.success ? 'cloud' : 'server',
         });
         return { ...res, responseId: respId, deliveryStatus: 'server_synced' };
       }
@@ -2273,7 +2535,8 @@ export const api = {
       syncUserToIncompleteRegs(updated);
       saveLocalUsers(users, updated.memberId);
 
-      const localRespId = generateLocalResponseId(getLocalResponses());
+      const localRespId = `UTR-${updated.memberId}-${Date.now().toString(36)}`;
+      const originHost = typeof window !== 'undefined' ? window.location.origin : undefined;
       upsertLocalResponse({
         responseId: localRespId,
         memberId: updated.memberId,
@@ -2294,26 +2557,55 @@ export const api = {
         hasScreenshot: Boolean(payload.paymentScreenshot),
         paymentScreenshot: payload.paymentScreenshot,
         verificationStatus: updated.verificationStatus,
-        sourceHost: typeof window !== 'undefined' ? window.location.origin : undefined,
+        sourceHost: originHost,
         seenByAdmin: false,
       });
 
-      // Queue for server sync retry so admin definitely receives the UTR + proof
-      addIncompleteReg({
-        tempId: `pending-utr-${updated.memberId}-${Date.now()}`,
-        createdAt: nowIso,
-        reason: `Payment UTR (${cleanUtr}) सर्वर सिंक प्रतीक्षारत`,
-        status: 'local_only',
-        payload: { memberId: updated.memberId, utrNumber: cleanUtr, paymentScreenshot: payload.paymentScreenshot },
-        user: updated,
-      });
+      const cloudRes = await pushCloudRegistrationSafe(
+        {
+          responseId: localRespId,
+          memberId: updated.memberId,
+          submissionType: 'payment_utr',
+          submittedAt: nowIso,
+          name: updated.name,
+          username: updated.username,
+          email: updated.email,
+          phone: updated.phone,
+          sponsorId: updated.sponsorId,
+          sponsorName: updated.sponsorName,
+          planId: updated.planId,
+          planName: updated.planName,
+          planAmount: updated.planAmount,
+          paymentAddress: updated.paymentAddress,
+          accountHolderType: updated.accountHolderType || 'self',
+          utrNumber: cleanUtr,
+          hasScreenshot: Boolean(payload.paymentScreenshot),
+          paymentScreenshot: payload.paymentScreenshot,
+          profilePic: updated.profilePic,
+          avatarFrame: updated.avatarFrame,
+          sourceHost: originHost,
+        },
+        7500
+      );
+
+      if (!cloudRes.success) {
+        // Queue for sync retry so admin definitely receives the UTR + proof once online
+        addIncompleteReg({
+          tempId: `pending-utr-${updated.memberId}-${Date.now()}`,
+          createdAt: nowIso,
+          reason: `Payment UTR (${cleanUtr}) क्लाउड सिंक प्रतीक्षारत`,
+          status: 'local_only',
+          payload: { memberId: updated.memberId, utrNumber: cleanUtr, paymentScreenshot: payload.paymentScreenshot },
+          user: updated,
+        });
+      }
 
       return {
         success: true,
         user: updated,
         responseId: localRespId,
-        deliveryStatus: 'local_queued',
-        message: 'आपका पेमेंट UTR और स्क्रीनशॉट सुरक्षित कर लिया गया है और एडमिन वेरिफिकेशन हेतु सिंक के लिए कतारबद्ध है।',
+        deliveryStatus: cloudRes.success ? 'server_synced' : 'local_queued',
+        message: 'आपका पेमेंट UTR और स्क्रीनशॉट सुरक्षित रूप से दर्ज हो गया है। एडमिन वेरिफिकेशन के बाद स्टेटस अपडेट हो जाएगा।',
       };
     }
   },
@@ -2816,8 +3108,7 @@ export const api = {
           success: false,
           offlineMode: true,
           needsOfflineSetup: true,
-          message:
-            'लाइव बैकएंड सर्वर कनेक्ट नहीं है। नीचे अपना लाइव सर्वर URL जोड़ें, या इस डिवाइस के लिए अपना नया ऑफ़लाइन पासकोड (6+ अक्षर) सेट करें।',
+          message: 'गलत पासवर्ड या सेवा अस्थायी रूप से उपलब्ध नहीं है। कृपया पुनः प्रयास करें।',
         };
       }
       const inputHash = await sha256Hex(`emo-local-v1:${clean}`);
@@ -2830,7 +3121,7 @@ export const api = {
         }
         return { success: true, token: offlineToken, offlineMode: true };
       }
-      return { success: false, offlineMode: true, message: 'गलत ऑफ़लाइन पासकोड! कृपया पुनः प्रयास करें।' };
+      return { success: false, offlineMode: true, message: 'गलत पासवर्ड! कृपया सही एडमिन सुरक्षा पासवर्ड दर्ज करें।' };
     }
   },
 
@@ -3078,6 +3369,78 @@ export const api = {
     }
   },
 
+  async banUser(memberId: string, banned: boolean, reason?: string): Promise<{
+    success: boolean;
+    user?: User;
+    message?: string;
+  }> {
+    const cleanId = memberId.trim().toUpperCase();
+    if (cleanId === 'EMO10ADMIN01') {
+      return { success: false, message: 'मुख्य एडमिन अकाउंट को बैन नहीं किया जा सकता।' };
+    }
+    try {
+      const res = await safeFetch(`/api/admin/user/${encodeURIComponent(cleanId)}/ban`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ banned, reason }),
+      });
+      if (res?.success && res.user) {
+        upsertLocalUser(res.user);
+        await this.recordAuditLog({
+          eventType: 'verification',
+          status: banned ? 'rejected' : 'success',
+          memberId: res.user.memberId,
+          memberName: res.user.name,
+          reason: banned
+            ? `अकाउंट बैन (Banned): ${res.user.banReason || reason || 'नियम उल्लंघन'}`
+            : 'अकाउंट अनबैन (Unbanned)',
+          source: 'server',
+        });
+      }
+      return res;
+    } catch {
+      const users = getLocalUsers();
+      const idx = users.findIndex((u) => u.memberId.toUpperCase() === cleanId);
+      if (idx === -1) return { success: false, message: 'यूजर नहीं मिला।' };
+      const nowIso = new Date().toISOString();
+      const user: User = { ...users[idx] };
+      user.isBanned = banned;
+      user.statusUpdatedAt = nowIso;
+      if (banned) {
+        user.bannedAt = nowIso;
+        user.banReason = (reason || '').trim() || 'नियम उल्लंघन / संदिग्ध गतिविधि।';
+        user.canShareReferral = false;
+        user.activeSessionId = '';
+      } else {
+        user.bannedAt = undefined;
+        user.banReason = undefined;
+        user.canShareReferral = user.verificationStatus === 'approved';
+      }
+      users[idx] = user;
+      syncUserToIncompleteRegs(user);
+      saveLocalUsers(users, user.memberId);
+      await this.recordAuditLog({
+        eventType: 'verification',
+        status: banned ? 'rejected' : 'success',
+        memberId: user.memberId,
+        memberName: user.name,
+        email: user.email,
+        phone: user.phone,
+        reason: banned
+          ? `एडमिन द्वारा अकाउंट बैन (Banned): ${user.banReason}`
+          : 'एडमिन द्वारा अकाउंट अनबैन (Unbanned) किया गया',
+        source: 'local_fallback',
+      });
+      return {
+        success: true,
+        user,
+        message: banned
+          ? `${user.name} (${user.memberId}) को बैन कर दिया गया।`
+          : `${user.name} (${user.memberId}) को अनबैन कर दिया गया।`,
+      };
+    }
+  },
+
   async getUserAudit(memberId: string): Promise<any> {
     try {
       return await safeFetch(`/api/admin/user-audit/${encodeURIComponent(memberId)}`);
@@ -3290,12 +3653,63 @@ export const api = {
     const health = await this.checkServerConnection();
 
     if (!health.connected) {
+      // Even without Express server (e.g. static GitHub Pages), push queued records straight to Cloud Firestore!
+      let cloudSyncedCount = 0;
+      let cloudFailedCount = 0;
+      let cloudRestoredUser: User | undefined;
+      for (const rec of pending) {
+        if (rec.user && rec.user.memberId) {
+          const isUtr = rec.tempId.startsWith('pending-utr-');
+          const isSponsor = rec.tempId.startsWith('pending-sponsor-');
+          const cRes = await pushCloudRegistrationSafe(
+            {
+              responseId:
+                (isUtr ? `UTR-${rec.user.memberId}-${Date.now().toString(36)}` : rec.user.responseId) ||
+                `SYNC-${rec.user.memberId}-${Date.now().toString(36)}`,
+              memberId: rec.user.memberId,
+              submissionType: isUtr ? 'payment_utr' : isSponsor ? 'sponsor_join' : 'registration',
+              submittedAt: rec.user.paymentSubmittedAt || rec.user.registrationDate || rec.createdAt,
+              name: rec.user.name,
+              username: rec.user.username,
+              email: rec.user.email,
+              phone: rec.user.phone,
+              sponsorId: rec.user.sponsorId,
+              sponsorName: rec.user.sponsorName,
+              planId: rec.user.planId,
+              planName: rec.user.planName,
+              planAmount: rec.user.planAmount,
+              paymentAddress: rec.user.paymentAddress,
+              accountHolderType: rec.user.accountHolderType || 'self',
+              utrNumber: rec.payload?.utrNumber || rec.user.utrNumber,
+              hasScreenshot: Boolean(rec.payload?.paymentScreenshot || rec.user.paymentScreenshot),
+              paymentScreenshot: rec.payload?.paymentScreenshot || rec.user.paymentScreenshot,
+              profilePic: rec.user.profilePic,
+              avatarFrame: rec.user.avatarFrame,
+              securityQuestion: rec.user.securityQuestion,
+              registeredBySponsor: rec.user.registeredBySponsor,
+            },
+            6500
+          );
+          if (cRes.success) {
+            removeIncompleteReg(rec.tempId);
+            cloudSyncedCount++;
+            cloudRestoredUser = rec.user;
+          } else {
+            cloudFailedCount++;
+          }
+        } else {
+          cloudFailedCount++;
+        }
+      }
       return {
-        syncedCount: 0,
-        failedCount: pending.length,
-        serverConnected: false,
+        syncedCount: cloudSyncedCount,
+        failedCount: cloudFailedCount,
+        serverConnected: cloudSyncedCount > 0,
+        restoredUser: cloudRestoredUser,
         message:
-          'लाइव सेंट्रल सर्वर अभी इस वेबसाइट से जुड़ा नहीं है। आपका सारा डेटा इस डिवाइस के लोकल स्टोरेज में सुरक्षित सेव है — एडमिन पैनल या लाइव सर्वर URL जुड़ते ही यह अपने आप सिंक हो जाएगा।',
+          cloudSyncedCount > 0
+            ? `✅ ${cloudSyncedCount} रिकॉर्ड सीधे क्लाउड डेटाबेस में सुरक्षित सिंक हो गए!`
+            : 'आपका विवरण सुरक्षित है — नेटवर्क उपलब्ध होते ही अपने आप अपडेट हो जाएगा।',
       };
     }
 
@@ -3518,6 +3932,24 @@ export const api = {
       msgs.push(newMsg);
       saveLocalMessages(msgs);
       return { success: true, message: newMsg };
+    }
+  },
+
+  // 19. Cache Cloud Firestore records locally inside Admin device without overwriting newer state
+  mergeCloudRecordsLocally(incomingUsers: User[], incomingResponses: FormResponseRecord[]): void {
+    try {
+      if (Array.isArray(incomingUsers) && incomingUsers.length > 0) {
+        upsertLocalUsersBatch(incomingUsers);
+      }
+      if (Array.isArray(incomingResponses) && incomingResponses.length > 0) {
+        for (const rec of incomingResponses) {
+          if (rec && rec.responseId && rec.memberId) {
+            upsertLocalResponse(rec);
+          }
+        }
+      }
+    } catch {
+      // ignore storage quota errors
     }
   },
 };

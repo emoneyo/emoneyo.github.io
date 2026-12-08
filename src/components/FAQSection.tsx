@@ -36,41 +36,50 @@ export const FAQSection: React.FC = () => {
   ];
 
   return (
-    <section id="faq" className="w-full py-8 sm:py-12 px-3 sm:px-6 max-w-4xl mx-auto">
+    <section id="faq" className="w-full py-8 sm:py-12 px-1 sm:px-4 max-w-4xl mx-auto">
       <div className="text-center mb-6 sm:mb-8">
-        <span className="bg-blue-100 text-blue-700 font-extrabold text-xs px-3 py-1 rounded-full uppercase tracking-wider inline-flex items-center gap-1">
-          <HelpCircle className="w-3.5 h-3.5 text-blue-600" />
-          सामान्य प्रश्नोत्तरी (FAQ)
-        </span>
-        <h2 className="text-2xl sm:text-3xl font-black text-slate-900 mt-2">
-          अक्सर पूछे जाने वाले सवाल (Frequently Asked Questions)
+        <p className="text-amber-300 font-extrabold text-xs tracking-wide inline-flex items-center gap-1.5">
+          <HelpCircle className="w-3.5 h-3.5 text-amber-400" />
+          <span>सामान्य प्रश्नोत्तरी (FAQ)</span>
+        </p>
+        <h2
+          className="text-2xl sm:text-3xl font-black text-white mt-1.5 text-3d-relief"
+          style={{ textWrap: 'balance' }}
+        >
+          अक्सर पूछे जाने वाले सवाल
         </h2>
-        <p className="text-xs sm:text-sm text-slate-600 mt-1 font-medium">
+        <p className="text-xs sm:text-sm text-slate-300 mt-1.5 font-medium">
           EmoneyO (EARN MONEY ONLINE) प्लेटफॉर्म से संबंधित आपके सभी प्रश्नों के स्पष्ट और आधिकारिक उत्तर
         </p>
       </div>
 
-      <div className="space-y-3">
+      <div className="space-y-3.5">
         {faqs.map((faq, index) => {
           const isOpen = openIndex === index;
           return (
             <div
               key={index}
-              className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs transition-all"
+              className={`rounded-2xl overflow-hidden transition-transform duration-200 ${
+                isOpen
+                  ? 'card-3d-gold -translate-y-0.5'
+                  : 'card-3d-dark hover:-translate-y-0.5'
+              }`}
             >
               <button
+                type="button"
                 onClick={() => setOpenIndex(isOpen ? null : index)}
-                className="w-full px-5 py-4 text-left font-bold text-xs sm:text-sm text-slate-800 flex items-center justify-between gap-3 hover:bg-slate-50 transition-colors"
+                className="w-full px-4 sm:px-5 py-4 text-left font-bold text-xs sm:text-sm text-white flex items-center justify-between gap-3 hover:text-amber-200 transition-colors cursor-pointer"
+                aria-expanded={isOpen}
               >
-                <span>{faq.q}</span>
+                <span className="leading-snug">{faq.q}</span>
                 <ChevronDown
-                  className={`w-4 h-4 text-slate-400 shrink-0 transition-transform duration-200 ${
-                    isOpen ? 'rotate-180 text-blue-600' : ''
+                  className={`w-4 h-4 shrink-0 transition-transform duration-200 ${
+                    isOpen ? 'rotate-180 text-amber-300' : 'text-slate-400'
                   }`}
                 />
               </button>
               {isOpen && (
-                <div className="px-5 pb-4 text-xs text-slate-600 leading-relaxed border-t border-slate-100 pt-3 whitespace-pre-line font-medium">
+                <div className="px-4 sm:px-5 pb-4 text-xs sm:text-[13px] text-slate-200 leading-relaxed border-t border-blue-400/20 pt-3 whitespace-pre-line font-medium bg-[#040919]/65">
                   {faq.a}
                 </div>
               )}

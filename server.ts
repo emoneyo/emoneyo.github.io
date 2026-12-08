@@ -1,7 +1,8 @@
 import crypto from 'crypto';
-import express, { Request, Response } from 'express';
+import express, { type Request, type Response } from 'express';
 import fs from 'fs';
 import http from 'http';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -23,10 +24,25 @@ function resolveDataRoot(): string {
       console.warn(`EMO_DATA_DIR (${customDir}) is not writable, falling back to app directory:`, err);
     }
   }
-  return __dirname;
+  try {
+    fs.accessSync(__dirname, fs.constants.W_OK);
+    return __dirname;
+  } catch (err) {
+    const tmpDir = path.join(os.tmpdir(), 'emoneyo-data');
+    console.warn(`App directory (${__dirname}) is not writable, falling back to ${tmpDir}:`, err);
+    try {
+      if (!fs.existsSync(tmpDir)) {
+        fs.mkdirSync(tmpDir, { recursive: true });
+      }
+    } catch (tmpErr) {
+      console.warn(`Failed to create fallback directory (${tmpDir}):`, tmpErr);
+    }
+    return tmpDir;
+  }
 }
 const DATA_ROOT = resolveDataRoot();
 const DATA_FILE = path.resolve(DATA_ROOT, 'server-data.json');
+const DATA_BACKUP_FILE = path.resolve(DATA_ROOT, 'server-data.backup.json');
 const VAULTS_ROOT = path.resolve(DATA_ROOT, 'server-vaults');
 
 function isHashedPassword(val: unknown): val is string {
@@ -137,6 +153,9 @@ function writeSeparatedMemberVaults(user: UserRecord): void {
       securityAnswer: user.securityAnswer,
       mustUpdatePassword: Boolean(user.mustUpdatePassword),
       registeredBySponsor: Boolean(user.registeredBySponsor),
+      isBanned: Boolean(user.isBanned),
+      bannedAt: user.bannedAt || '',
+      banReason: user.banReason || '',
       originalRegistration: user.originalRegistration,
       editHistory: user.editHistory || [],
       updatedAt: new Date().toISOString(),
@@ -214,7 +233,10 @@ function rehydrateMissingUsersFromVaults(users: UserRecord[]): boolean {
           paymentSubmittedAt: payments.paymentSubmittedAt || undefined,
           verificationStatus: payments.verificationStatus || 'pending',
           rejectionReason: payments.rejectionReason || undefined,
-          canShareReferral: Boolean(payments.canShareReferral),
+          isBanned: Boolean(security.isBanned),
+          bannedAt: security.bannedAt || undefined,
+          banReason: security.banReason || undefined,
+          canShareReferral: Boolean(payments.canShareReferral) && !security.isBanned,
           registrationDate: identity.registrationDate || new Date().toISOString(),
           securityQuestion: security.securityQuestion || 'पसंदीदा शहर या स्कूल का नाम',
           securityAnswer: security.securityAnswer || 'delhi',
@@ -306,6 +328,9 @@ interface UserRecord {
   verificationStatus: 'pending' | 'approved' | 'rejected';
   statusUpdatedAt?: string;
   rejectionReason?: string;
+  isBanned?: boolean;
+  bannedAt?: string;
+  banReason?: string;
   canShareReferral: boolean;
   registrationDate: string;
   securityQuestion: string;
@@ -919,6 +944,15 @@ async function dispatchExternalAdminAlert(record: FormResponseRecord): Promise<{
 function readDb(): DatabaseSchema {
   try {
     if (!fs.existsSync(DATA_FILE)) {
+      if (fs.existsSync(DATA_BACKUP_FILE)) {
+        try {
+          fs.copyFileSync(DATA_BACKUP_FILE, DATA_FILE);
+        } catch {
+          // continue to fresh init + vault rehydration below
+        }
+      }
+    }
+    if (!fs.existsSync(DATA_FILE)) {
       const initData: DatabaseSchema = {
         users: [defaultAdminUser],
         formResponses: [],
@@ -931,13 +965,23 @@ function readDb(): DatabaseSchema {
         auditLogs: [],
         settings: defaultSettings,
       };
+      rehydrateMissingUsersFromVaults(initData.users);
       backfillMissingResponses(initData);
-      fs.writeFileSync(DATA_FILE, JSON.stringify(initData, null, 2), 'utf-8');
+      writeDb(initData);
       writeResponsesVault(initData.formResponses);
       return initData;
     }
     const raw = fs.readFileSync(DATA_FILE, 'utf-8');
-    const parsed = JSON.parse(raw);
+    let parsed: any;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (parseErr) {
+      if (fs.existsSync(DATA_BACKUP_FILE)) {
+        parsed = JSON.parse(fs.readFileSync(DATA_BACKUP_FILE, 'utf-8'));
+      } else {
+        throw parseErr;
+      }
+    }
     if (!parsed.settings) {
       parsed.settings = defaultSettings;
     } else {
@@ -948,7 +992,7 @@ function readDb(): DatabaseSchema {
         parsed.settings.homeSliderPhotos = [];
       }
     }
-    if (!Array.isArray(parsed.users)) parsed.users = [defaultAdminUser];
+    if (!Array.isArray(parsed.users) || parsed.users.length === 0) parsed.users = [defaultAdminUser];
     if (!Array.isArray(parsed.formResponses)) parsed.formResponses = [];
     if (!Array.isArray(parsed.messages)) parsed.messages = [];
     if (!Array.isArray(parsed.directMessages)) parsed.directMessages = [];
@@ -987,13 +1031,13 @@ function readDb(): DatabaseSchema {
       mutated = true;
     }
     if (mutated) {
-      fs.writeFileSync(DATA_FILE, JSON.stringify(parsed, null, 2), 'utf-8');
+      writeDb(parsed);
       writeResponsesVault(parsed.formResponses);
     }
     return parsed;
   } catch (err) {
-    console.error('Error reading DB, using default schema:', err);
-    return {
+    console.error('Error reading DB, recovering from vaults:', err);
+    const recovered: DatabaseSchema = {
       users: [defaultAdminUser],
       formResponses: [],
       messages: [],
@@ -1005,6 +1049,9 @@ function readDb(): DatabaseSchema {
       auditLogs: [],
       settings: defaultSettings,
     };
+    rehydrateMissingUsersFromVaults(recovered.users);
+    backfillMissingResponses(recovered);
+    return recovered;
   }
 }
 
@@ -1043,8 +1090,18 @@ function appendAuditLog(
 
 function writeDb(data: DatabaseSchema): void {
   try {
+    const serialized = JSON.stringify(data, null, 2);
+    if (fs.existsSync(DATA_FILE) && Array.isArray(data.users) && data.users.length > 0) {
+      try {
+        const backupTmp = `${DATA_BACKUP_FILE}.tmp`;
+        fs.copyFileSync(DATA_FILE, backupTmp);
+        fs.renameSync(backupTmp, DATA_BACKUP_FILE);
+      } catch {
+        // non-fatal backup snapshot error
+      }
+    }
     const tmpFile = `${DATA_FILE}.tmp`;
-    fs.writeFileSync(tmpFile, JSON.stringify(data, null, 2), 'utf-8');
+    fs.writeFileSync(tmpFile, serialized, 'utf-8');
     fs.renameSync(tmpFile, DATA_FILE);
   } catch (err) {
     console.error('Error writing DB:', err);
@@ -1548,39 +1605,49 @@ async function startServer() {
         });
       }
 
-      if (db.users.some((u) => u.email.trim().toLowerCase() === normalizedEmail)) {
+      const existingEmailUser = db.users.find((u) => u.email.trim().toLowerCase() === normalizedEmail);
+      if (existingEmailUser) {
         appendAuditLog(db, {
           eventType: 'registration',
           status: 'failed',
           memberName: name.trim(),
           email: normalizedEmail,
           phone: normalizedPhone,
-          reason: 'डुप्लिकेट ईमेल: यह ईमेल पहले से रजिस्टर्ड है',
+          reason: existingEmailUser.isBanned
+            ? 'बैन किए गए ईमेल से पुनः रजिस्ट्रेशन प्रयास अवरुद्ध'
+            : 'डुप्लिकेट ईमेल: यह ईमेल पहले से रजिस्टर्ड है',
           deviceInfo: reqDevice,
           source: 'server',
         });
         writeDb(db);
-        return res.status(400).json({
+        return res.status(existingEmailUser.isBanned ? 403 : 400).json({
           success: false,
-          message: 'यह ईमेल पहले से रजिस्टर्ड है। कृपया दूसरा ईमेल उपयोग करें या लॉगिन करें।',
+          message: existingEmailUser.isBanned
+            ? 'यह ईमेल नियम उल्लंघन के कारण निलंबित (Banned) है। सहायता के लिए हेल्प डेस्क से संपर्क करें।'
+            : 'यह ईमेल पहले से रजिस्टर्ड है। कृपया दूसरा ईमेल उपयोग करें या लॉगिन करें।',
         });
       }
 
-      if (db.users.some((u) => normalizePhone(u.phone) === normalizedPhone)) {
+      const existingPhoneUser = db.users.find((u) => normalizePhone(u.phone) === normalizedPhone);
+      if (existingPhoneUser) {
         appendAuditLog(db, {
           eventType: 'registration',
           status: 'failed',
           memberName: name.trim(),
           email: normalizedEmail,
           phone: normalizedPhone,
-          reason: 'डुप्लिकेट मोबाइल नंबर: यह नंबर पहले से रजिस्टर्ड है',
+          reason: existingPhoneUser.isBanned
+            ? 'बैन किए गए मोबाइल नंबर से पुनः रजिस्ट्रेशन प्रयास अवरुद्ध'
+            : 'डुप्लिकेट मोबाइल नंबर: यह नंबर पहले से रजिस्टर्ड है',
           deviceInfo: reqDevice,
           source: 'server',
         });
         writeDb(db);
-        return res.status(400).json({
+        return res.status(existingPhoneUser.isBanned ? 403 : 400).json({
           success: false,
-          message: 'यह मोबाइल नंबर पहले से रजिस्टर्ड है! एक नंबर से केवल एक बार रजिस्ट्रेशन मान्य है। कृपया अपनी पुरानी आईडी से लॉगिन करें।',
+          message: existingPhoneUser.isBanned
+            ? 'यह मोबाइल नंबर नियम उल्लंघन के कारण निलंबित (Banned) है। सहायता के लिए हेल्प डेस्क से संपर्क करें।'
+            : 'यह मोबाइल नंबर पहले से रजिस्टर्ड है! एक नंबर से केवल एक बार रजिस्ट्रेशन मान्य है। कृपया अपनी पुरानी आईडी से लॉगिन करें।',
         });
       }
 
@@ -1969,6 +2036,25 @@ async function startServer() {
         user.password = hashPassword(String(password).trim());
       }
 
+      if (user.isBanned) {
+        appendAuditLog(db, {
+          eventType: 'login',
+          status: 'rejected',
+          memberId: user.memberId,
+          memberName: user.name,
+          identifier: identifier.trim(),
+          reason: `बैन अकाउंट लॉगिन अवरुद्ध: ${user.banReason || 'नियम उल्लंघन'}`,
+          deviceInfo,
+          source: 'server',
+        });
+        writeDb(db);
+        return res.status(403).json({
+          success: false,
+          banned: true,
+          message: `आपका अकाउंट एडमिन द्वारा निलंबित (Banned) कर दिया गया है।${user.banReason ? ` कारण: ${user.banReason}` : ''}`,
+        });
+      }
+
       // Generate authoritative single active sessionId
       const newSessionId = `sess-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const previousSessionId = user.activeSessionId;
@@ -2053,6 +2139,14 @@ async function startServer() {
     const db = readDb();
     const user = db.users.find((u) => u.memberId.toUpperCase() === String(memberId).trim().toUpperCase());
     if (!user) return res.json({ valid: false, reason: 'not_found' });
+
+    if (user.isBanned) {
+      return res.json({
+        valid: false,
+        reason: 'account_banned',
+        message: `आपका अकाउंट एडमिन द्वारा निलंबित (Banned) कर दिया गया है।${user.banReason ? ` कारण: ${user.banReason}` : ''}`,
+      });
+    }
 
     if (user.activeSessionId && sessionId && user.activeSessionId !== sessionId) {
       return res.json({
@@ -3433,7 +3527,7 @@ async function startServer() {
       const nowIso = new Date().toISOString();
       if (action === 'approve') {
         user.verificationStatus = 'approved';
-        user.canShareReferral = true;
+        user.canShareReferral = !user.isBanned;
         user.rejectionReason = undefined;
         user.statusUpdatedAt = nowIso;
         db.messages.push({
@@ -3502,6 +3596,100 @@ async function startServer() {
       res.json({ success: true, message: `यूजर स्टेटस को ${action} किया गया।`, user: sanitizeUser(user) });
     } catch (err: any) {
       res.status(500).json({ success: false, message: 'सत्यापन में त्रुटि: ' + err.message });
+    }
+  });
+
+  // Ban / Unban Member (Instantly revokes active session & pushes real-time logout over WebSocket)
+  app.post('/api/admin/user/:memberId/ban', requireAdminAuth, (req: Request, res: Response) => {
+    try {
+      const cleanId = String(req.params.memberId || '').trim().toUpperCase();
+      if (cleanId === 'EMO10ADMIN01') {
+        return res.status(403).json({ success: false, message: 'मुख्य एडमिन अकाउंट को बैन नहीं किया जा सकता।' });
+      }
+      const banned = Boolean(req.body?.banned);
+      const rawReason = String(req.body?.reason || '').trim().slice(0, 300);
+      const db = readDb();
+      const userIndex = db.users.findIndex((u) => u.memberId.toUpperCase() === cleanId);
+      if (userIndex === -1) {
+        return res.status(404).json({ success: false, message: 'यूजर नहीं मिला।' });
+      }
+
+      const user = db.users[userIndex];
+      const nowIso = new Date().toISOString();
+      user.isBanned = banned;
+      user.statusUpdatedAt = nowIso;
+
+      if (banned) {
+        user.bannedAt = nowIso;
+        user.banReason = rawReason || 'नियम उल्लंघन / संदिग्ध गतिविधि।';
+        user.canShareReferral = false;
+        user.activeSessionId = '';
+        if (Array.isArray(user.activeDevices)) {
+          user.activeDevices.forEach((d) => {
+            d.isCurrent = false;
+          });
+        }
+        db.messages.push({
+          id: `msg-${Date.now()}`,
+          memberId: user.memberId,
+          sender: 'admin',
+          text: `🚫 आपका अकाउंट एडमिन द्वारा निलंबित (Banned) कर दिया गया है। कारण: ${user.banReason}`,
+          timestamp: nowIso,
+          read: false,
+        });
+      } else {
+        user.bannedAt = undefined;
+        user.banReason = undefined;
+        user.canShareReferral = user.verificationStatus === 'approved';
+        db.messages.push({
+          id: `msg-${Date.now()}`,
+          memberId: user.memberId,
+          sender: 'admin',
+          text: `✅ आपका अकाउंट पुनः सक्रिय (Unbanned) कर दिया गया है। अब आप अपनी आईडी से लॉगिन कर सकते हैं।`,
+          timestamp: nowIso,
+          read: false,
+        });
+      }
+
+      db.users[userIndex] = user;
+      appendAuditLog(db, {
+        eventType: 'verification',
+        status: banned ? 'rejected' : 'success',
+        memberId: user.memberId,
+        memberName: user.name,
+        email: user.email,
+        phone: user.phone,
+        reason: banned
+          ? `एडमिन द्वारा अकाउंट बैन (Banned): ${user.banReason}`
+          : 'एडमिन द्वारा अकाउंट अनबैन (Unbanned) किया गया',
+        source: 'server',
+      });
+
+      writeDb(db);
+      writeSeparatedMemberVaults(user);
+
+      if (banned) {
+        sendToMemberSockets(user.memberId, {
+          type: 'force_logout',
+          reason: 'account_banned',
+          message: `आपका अकाउंट एडमिन द्वारा निलंबित (Banned) कर दिया गया है। कारण: ${user.banReason}`,
+        });
+      }
+      broadcastToAdminSockets({
+        type: 'admin_sync',
+        reason: banned ? 'user_banned' : 'user_unbanned',
+        memberId: user.memberId,
+      });
+
+      res.json({
+        success: true,
+        message: banned
+          ? `${user.name} (${user.memberId}) को बैन कर दिया गया।`
+          : `${user.name} (${user.memberId}) को अनबैन कर दिया गया।`,
+        user: sanitizeUser(user),
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: 'बैन स्टेटस अपडेट करने में त्रुटि: ' + err.message });
     }
   });
 
@@ -3889,6 +4077,9 @@ async function startServer() {
       }
 
       writeDb(db);
+      if (addedUsers > 0 || updatedUsers > 0 || newlyAddedResponses.length > 0) {
+        broadcastToAdminSockets({ type: 'admin_sync', reason: 'cloud_merge', addedUsers, updatedUsers });
+      }
       res.json({
         success: true,
         addedUsers,
@@ -3917,11 +4108,24 @@ async function startServer() {
           ? String(incUser.activeSessionId)
           : `sess-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
+      let createdNewUser = false;
+      let mergedNewPaymentProof = false;
+
       if (idx === -1) {
+        const isOfficialAdminSeed = cleanId === 'EMO10ADMIN01';
+        if (isOfficialAdminSeed) {
+          return res.status(403).json({ success: false, message: 'यह आईडी आरक्षित है।' });
+        }
         const restored: UserRecord = {
           ...incUser,
           memberId: cleanId,
           password: hashPassword(incUser.password || crypto.randomBytes(12).toString('hex')),
+          // Security: never trust client-provided approval or ban flag on unauthenticated auto-sync restore
+          verificationStatus: 'pending',
+          isBanned: false,
+          bannedAt: undefined,
+          banReason: undefined,
+          canShareReferral: false,
           securityQuestion: incUser.securityQuestion || 'पसंदीदा शहर या स्कूल का नाम',
           securityAnswer: incUser.securityAnswer || 'delhi',
           privacySettings: incUser.privacySettings || { hidePhone: false, hidePayment: false, hideEmail: false, hideSponsor: false },
@@ -3945,8 +4149,28 @@ async function startServer() {
         };
         db.users.push(restored);
         idx = db.users.length - 1;
+        createdNewUser = true;
       } else {
+        if (db.users[idx].isBanned) {
+          return res.status(403).json({
+            success: false,
+            banned: true,
+            message: `आपका अकाउंट एडमिन द्वारा निलंबित (Banned) कर दिया गया है।${db.users[idx].banReason ? ` कारण: ${db.users[idx].banReason}` : ''}`,
+          });
+        }
         db.users[idx].activeSessionId = newSessionId;
+        const incomingUtr = typeof incUser.utrNumber === 'string' ? incUser.utrNumber.trim().toUpperCase() : '';
+        const incomingSs = typeof incUser.paymentScreenshot === 'string' ? incUser.paymentScreenshot : '';
+        if (incomingUtr && incomingUtr !== (db.users[idx].utrNumber || '')) {
+          db.users[idx].utrNumber = incomingUtr;
+          db.users[idx].paymentSubmittedAt = incUser.paymentSubmittedAt || new Date().toISOString();
+          mergedNewPaymentProof = true;
+        }
+        if (incomingSs && !db.users[idx].paymentScreenshot) {
+          db.users[idx].paymentScreenshot = incomingSs;
+          db.users[idx].paymentSubmittedAt = incUser.paymentSubmittedAt || new Date().toISOString();
+          mergedNewPaymentProof = true;
+        }
         if (deviceInfo) {
           if (!db.users[idx].activeDevices) db.users[idx].activeDevices = [];
           db.users[idx].activeDevices!.forEach((d) => { d.isCurrent = d.deviceId === deviceInfo.deviceId; });
@@ -3956,22 +4180,60 @@ async function startServer() {
         }
       }
 
+      let syncedResponseRecord: FormResponseRecord | null = null;
+      if (createdNewUser) {
+        const alreadyHasResponse = (db.formResponses || []).some(
+          (r) => r.memberId.toUpperCase() === cleanId && r.submissionType === 'registration'
+        );
+        if (!alreadyHasResponse) {
+          syncedResponseRecord = createFormResponse(db, db.users[idx], {
+            submissionType: 'registration',
+            deviceInfo,
+            sourceHost: String(req.headers.origin || req.headers.host || ''),
+            submittedAt: db.users[idx].registrationDate || new Date().toISOString(),
+          });
+        }
+      } else if (mergedNewPaymentProof) {
+        syncedResponseRecord = createFormResponse(db, db.users[idx], {
+          submissionType: 'payment_utr',
+          deviceInfo,
+          sourceHost: String(req.headers.origin || req.headers.host || ''),
+          submittedAt: db.users[idx].paymentSubmittedAt || new Date().toISOString(),
+        });
+      }
+
       appendAuditLog(db, {
-        eventType: 'session_restore',
+        eventType: createdNewUser ? 'registration' : 'session_restore',
         status: db.users[idx].verificationStatus === 'rejected' ? 'rejected' : 'success',
         memberId: db.users[idx].memberId,
         memberName: db.users[idx].name,
         email: db.users[idx].email,
         phone: db.users[idx].phone,
-        reason: 'क्लाउड / लोकल कैश से सेशन रीस्टोर किया गया',
+        reason: createdNewUser
+          ? 'ऑटो-सिंक द्वारा नया रजिस्ट्रेशन सर्वर व एडमिन पैनल में दर्ज हुआ'
+          : mergedNewPaymentProof
+          ? 'ऑटो-सिंक द्वारा पेमेंट UTR/स्क्रीनशॉट एडमिन पैनल में अपडेट हुआ'
+          : 'क्लाउड / लोकल कैश से सेशन रीस्टोर किया गया',
         deviceInfo,
         source: 'server',
       });
       writeDb(db);
       writeSeparatedMemberVaults(db.users[idx]);
+      if (syncedResponseRecord) {
+        writeResponsesVault(db.formResponses);
+        notifyAdminsOfNewResponse(db, syncedResponseRecord);
+      }
+      if (createdNewUser || mergedNewPaymentProof) {
+        broadcastToAdminSockets({
+          type: 'admin_sync',
+          reason: createdNewUser ? 'auto_sync_registration' : 'auto_sync_payment_utr',
+          memberId: cleanId,
+        });
+      }
       res.json({
         success: true,
         sessionId: newSessionId,
+        responseId: syncedResponseRecord?.responseId,
         user: sanitizeUser(db.users[idx]),
       });
     } catch (err: any) {
@@ -4051,24 +4313,67 @@ async function startServer() {
   });
 
   const distDir = path.resolve(__dirname, 'dist');
-  if (process.env.NODE_ENV === 'production' && fs.existsSync(path.join(distDir, 'index.html'))) {
-    app.use(express.static(distDir, { maxAge: '1h' }));
+  const docsDir = path.resolve(__dirname, 'docs');
+  const hasBuiltDist = fs.existsSync(path.join(distDir, 'index.html'));
+  const hasBuiltDocs = fs.existsSync(path.join(docsDir, 'index.html'));
+  const isRunningUnderTsx =
+    process.execArgv.some((arg) => arg.includes('tsx')) ||
+    process.argv.some((arg) => arg.includes('tsx'));
+  const shouldServeStatic =
+    hasBuiltDist &&
+    (process.env.NODE_ENV === 'production' ||
+      (process.env.NODE_ENV !== 'development' && !isRunningUnderTsx));
+
+  const mountStaticDir = (dir: string) => {
+    app.use(express.static(dir, { maxAge: '1h' }));
     app.get('*', (_req: Request, res: Response) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+      res.sendFile(path.join(dir, 'index.html'));
     });
+  };
+
+  if (shouldServeStatic) {
+    mountStaticDir(distDir);
   } else {
-    // Dynamic import so production runtime avoids loading Vite dev server in memory
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
+    try {
+      // Dynamic import so production runtime avoids loading Vite dev server in memory
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: { middlewareMode: true },
+        appType: 'spa',
+      });
+      app.use(vite.middlewares);
+    } catch (viteErr) {
+      if (hasBuiltDist) {
+        console.warn('Vite dev server unavailable, serving built dist/ instead:', viteErr);
+        mountStaticDir(distDir);
+      } else if (hasBuiltDocs) {
+        console.warn('Vite dev server unavailable, serving built docs/ instead:', viteErr);
+        mountStaticDir(docsDir);
+      } else {
+        throw viteErr;
+      }
+    }
   }
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`EMO Platform Server + WebSocket running on http://0.0.0.0:${PORT}`);
   });
+
+  const shutdown = (signal: string) => {
+    console.log(`Received ${signal}, shutting down server cleanly...`);
+    try {
+      wss.close();
+    } catch {
+      // ignore WebSocket close errors during shutdown
+    }
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
 }
 
-startServer();
+startServer().catch((err) => {
+  console.error('Fatal server startup error:', err);
+  process.exit(1);
+});

@@ -950,7 +950,7 @@ export const IoisSocialHub: React.FC<IoisSocialHubProps> = ({
                   <div className="bg-white rounded-3xl border border-slate-200 shadow-md overflow-hidden">
                     {/* Cover Banner */}
                     <div className={`h-28 sm:h-36 bg-gradient-to-r ${p.coverTheme || 'from-blue-700 via-indigo-700 to-purple-800'} relative`}>
-                      <div className="absolute top-3 right-3 bg-black/50 backdrop-blur-xs text-white px-3 py-1 rounded-full text-[11px] font-black flex items-center gap-1.5">
+                      <div className="absolute top-3 right-3 bg-black/75 text-white px-3 py-1 rounded-full text-[11px] font-black flex items-center gap-1.5">
                         <Eye className="w-3.5 h-3.5 text-amber-300" />
                         <span>{p.profileViewsCount || 0} प्रोफ़ाइल व्यूज़</span>
                       </div>
@@ -1828,7 +1828,7 @@ export const IoisSocialHub: React.FC<IoisSocialHubProps> = ({
 
       {/* Create Group Modal */}
       {showCreateGroupModal && (
-        <div className="fixed inset-0 z-60 flex items-center justify-center p-3 bg-slate-950/80 backdrop-blur-xs">
+        <div className="fixed inset-0 z-60 flex items-center justify-center p-3 bg-slate-950/85">
           <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full overflow-hidden border border-slate-200">
             <div className="bg-indigo-700 px-5 py-3.5 text-white flex items-center justify-between">
               <h4 className="font-black text-sm">नया IOIS टीम ग्रुप बनाएं</h4>

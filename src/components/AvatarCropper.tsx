@@ -154,8 +154,8 @@ export const AvatarCropper: React.FC<AvatarCropperProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/80 backdrop-blur-xs animate-in fade-in duration-200">
-      <div className="bg-white rounded-2xl shadow-2xl max-w-sm w-full overflow-hidden flex flex-col border border-slate-200">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/85 animate-in fade-in duration-200">
+      <div className="bg-white text-slate-900 card-3d-light rounded-2xl shadow-2xl max-w-sm w-full overflow-hidden flex flex-col border border-slate-200">
         {/* Header */}
         <div className="bg-gradient-to-r from-blue-700 to-blue-600 px-4 py-3 text-white flex items-center justify-between">
           <div className="flex items-center gap-2">

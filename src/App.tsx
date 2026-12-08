@@ -316,7 +316,7 @@ export default function App() {
         if (savedSessionId) {
           const check = await api.validateSession(savedMemberId, savedSessionId);
           if (cancelled) return;
-          if (check && check.valid === false && check.reason === 'new_device_login') {
+          if (check && check.valid === false && (check.reason === 'new_device_login' || check.reason === 'account_banned')) {
             handleForceLoggedOut(check.message);
             return;
           }
@@ -329,11 +329,11 @@ export default function App() {
             if (data.user.verificationStatus === 'rejected') {
               setRejectionPopupUser(data.user);
             }
-            if (unsavedRawItems.length > 0 && !dismissedThisSession) {
+            if (health.connected && unsavedRawItems.length > 0 && !dismissedThisSession) {
               setPendingSyncPrompt({ items: unsavedRawItems, cachedUser: data.user });
             }
           } else {
-            // Do NOT silently log out if local cache or incomplete registration exists — keep user signed in & prompt retry
+            // Keep user signed in from local cache while background auto-sync handles recovery
             const cachedMatch = cachedUsers.find(
               (u) => u.memberId.toUpperCase() === savedMemberId.toUpperCase()
             );
@@ -344,7 +344,7 @@ export default function App() {
                   setRejectionPopupUser(cachedMatch);
                 }
               }
-              if (!dismissedThisSession && (unsavedRawItems.length > 0 || !cachedMatch)) {
+              if (health.connected && !dismissedThisSession && (unsavedRawItems.length > 0 || !cachedMatch)) {
                 setPendingSyncPrompt({ items: incompleteItems, cachedUser: cachedMatch || null });
               }
             } else {
@@ -354,7 +354,6 @@ export default function App() {
           }
         } catch {
           if (cancelled) return;
-          // On network error keep user from cache & show retry sync prompt only if unsaved raw items remain
           const cachedMatch = cachedUsers.find(
             (u) => u.memberId.toUpperCase() === savedMemberId.toUpperCase()
           );
@@ -364,11 +363,11 @@ export default function App() {
               setRejectionPopupUser(cachedMatch);
             }
           }
-          if (!dismissedThisSession && unsavedRawItems.length > 0) {
+          if (health.connected && !dismissedThisSession && unsavedRawItems.length > 0) {
             setPendingSyncPrompt({ items: unsavedRawItems, cachedUser: cachedMatch || null });
           }
         }
-      } else if (!dismissedThisSession && unsavedRawItems.length > 0) {
+      } else if (health.connected && !dismissedThisSession && unsavedRawItems.length > 0) {
         setPendingSyncPrompt({ items: unsavedRawItems, cachedUser: null });
       }
     };
@@ -447,6 +446,12 @@ export default function App() {
             if (parsed?.type === 'force_logout') {
               handleForceLoggedOut(parsed.message);
             } else if (parsed?.type === 'verification_updated' && parsed.user) {
+              if (parsed.user.isBanned) {
+                handleForceLoggedOut(
+                  `आपका अकाउंट एडमिन द्वारा निलंबित (Banned) कर दिया गया है।${parsed.user.banReason ? ` कारण: ${parsed.user.banReason}` : ''}`
+                );
+                return;
+              }
               setCurrentUser(parsed.user);
               if (parsed.user.verificationStatus === 'rejected') {
                 setRejectionPopupUser(parsed.user);
@@ -491,7 +496,7 @@ export default function App() {
       const latestSessionId = localStorage.getItem('emo_active_session_id') || sessionId;
       if (!latestSessionId) return;
       const res = await api.validateSession(memberId, latestSessionId);
-      if (res && res.valid === false && res.reason === 'new_device_login') {
+      if (res && res.valid === false && (res.reason === 'new_device_login' || res.reason === 'account_banned')) {
         handleForceLoggedOut(res.message);
       } else if (res && res.valid === false && res.reason === 'not_found' && currentUser) {
         // Silently re-hydrate active container without logging out the user
@@ -565,9 +570,16 @@ export default function App() {
 
     window.addEventListener('online', handleOnline);
     document.addEventListener('visibilitychange', handleVisibility);
+    // Gentle silent background retry every 30s only when queued registrations exist
+    const retryInterval = setInterval(() => {
+      if (api.getIncompleteRegistrations().length > 0) {
+        void runGlobalSync();
+      }
+    }, 30000);
     return () => {
       window.removeEventListener('online', handleOnline);
       document.removeEventListener('visibilitychange', handleVisibility);
+      clearInterval(retryInterval);
     };
   }, []);
 
@@ -716,168 +728,197 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-[#f1f3f6] text-slate-900 flex flex-col antialiased pb-20">
-      {/* 1. Locked Compact Header */}
-      <Header
-        user={currentUser}
-        onOpenRegister={() => {
-          setPreSelectedPlanId('normal_10');
-          setRegisterModalOpen(true);
-        }}
-        onOpenLogin={() => setLoginModalOpen(true)}
-        onOpenDashboard={() => {
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        }}
-        onOpenAdmin={() => setAdminPanelOpen(true)}
-        onOpenIdCard={() => openIdCardModal(currentUser ? 'owner' : 'sponsor')}
-        onOpenGuidelines={() => setGuidelinesOpen(true)}
-        onOpenFaq={() => scrollToSection('faq')}
-        onOpenLegalCompany={(tab) => openLegalModal(tab)}
-        onLogout={handleLogout}
-        settings={systemSettings}
-        hasActiveSponsor={Boolean(arrivedSponsorId)}
-      />
-
-      {/* 2. Slow Readable Marquee Announcement Bar */}
-      <AnnouncementBar text={systemSettings.announcementText} />
-
-      {/* Main Content Area */}
-      <main className="flex-1 w-full max-w-6xl mx-auto px-2.5 sm:px-6 safe-wrap">
-        {/* If user is logged in, show their personal User Dashboard */}
-        {currentUser ? (
-          <div className="py-3 sm:py-4">
-            <UserDashboard
-              user={currentUser}
-              onUpdateUser={(updated) => setCurrentUser(updated)}
-              onLogout={handleLogout}
-              onOpenIdCard={() => openIdCardModal('owner')}
-              onOpenPromotionKit={() => setPromoKitOpen(true)}
-              onOpenSponsorJoin={() => {
-                setSponsorJoinPlanId('normal_10');
-                setSponsorJoinOpen(true);
-              }}
-              requestedTab={dashboardTabReq}
-              telegramLink={systemSettings.telegramChannel}
-            />
-          </div>
-        ) : (
-          /* Guest Hero Banner - Flipkart & Student Friendly Theme */
-          <section className="pt-6 sm:pt-10 pb-6 sm:pb-8">
-            <div className="bg-gradient-to-br from-blue-700 via-blue-800 to-indigo-900 rounded-3xl p-6 sm:p-10 text-white shadow-2xl relative overflow-hidden border border-blue-600">
-              {/* Background Watermark Logo */}
-              <div className="absolute -right-10 -bottom-10 opacity-10 pointer-events-none">
-                <EmoLogo variant="badge" size={320} />
-              </div>
-
-              <div className="relative z-10 max-w-3xl">
-                {/* Badge ribbon */}
-                <div className="inline-flex items-center gap-2 bg-amber-400 text-slate-950 px-3.5 py-1 rounded-full text-xs font-black uppercase tracking-wider shadow-md mb-4">
-                  <Sparkles className="w-3.5 h-3.5" />
-                  आ गया पैसा कमाने के लिए ऑनलाइन का बेस्ट तरीका
-                </div>
-
-                <h1 className="text-3xl sm:text-5xl md:text-6xl font-black tracking-tight leading-tight">
-                  EARN MONEY ONLINE <span className="rainbow-text block sm:inline">(EmoneyO)</span>
-                </h1>
-
-                <p className="text-xs sm:text-sm md:text-base text-blue-100 mt-3 font-medium leading-relaxed">
-                  आज के आधुनिक दुनिया में लगभग सबके पास मोबाइल फोन और इंटरनेट उपलब्ध है। इसके जरिए लोग मनोरंजन और बातचीत करते हैं, कुछ लोग पैसा भी कमाते हैं। <strong className="text-white underline">जब गिने चुने लोग पैसा कमा सकते हैं तो आप क्यों नहीं!</strong>
-                </p>
-
-                <p className="text-xs sm:text-sm text-amber-200 mt-2 font-bold leading-relaxed">
-                  इसी बात से प्रेरित होकर हमने EmoneyO को DESIGN किया है, जो SOCIAL MEDIA PLATFORM के माध्यम से SOCIAL NETWORKING द्वारा पैसा कमाने में सहायता करता है। सबसे बड़ी बात ये है कि ARTIFICIALLY INTELLIGENT (AI) के कारण ये और भी आसान हो गया है।
-                </p>
-
-                {/* Call to Actions */}
-                <div className="mt-6 flex flex-wrap items-center gap-3">
-                  <button
-                    onClick={() => {
-                      setPreSelectedPlanId('normal_10');
-                      setRegisterModalOpen(true);
-                    }}
-                    className="py-3 px-5 sm:px-6 bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-500 hover:to-amber-600 text-slate-950 font-black text-xs sm:text-sm rounded-xl shadow-lg shadow-amber-500/25 active:scale-95 transition-all flex items-center gap-2"
-                  >
-                    <span>अभी ₹10 से शुरू करें</span>
-                    <ArrowRight className="w-4 h-4" />
-                  </button>
-
-                  <button
-                    onClick={() => openIdCardModal(currentUser ? 'owner' : 'sponsor')}
-                    className="py-3 px-4 sm:px-5 bg-white/15 hover:bg-white/25 text-white font-black text-xs sm:text-sm rounded-xl border border-white/25 active:scale-95 transition-all flex items-center gap-2"
-                  >
-                    <QrCode className="w-4 h-4 text-amber-300" />
-                    <span>{arrivedSponsorId ? 'स्पॉन्सर ID कार्ड देखें' : 'डिजिटल आईडी कार्ड देखें'}</span>
-                  </button>
-
-                  <button
-                    onClick={() => setLoginModalOpen(true)}
-                    className="py-3 px-4 bg-transparent hover:bg-white/10 text-blue-200 hover:text-white font-bold text-xs sm:text-sm rounded-xl transition-all"
-                  >
-                    आईडी लॉगिन करें
-                  </button>
-                </div>
-
-                {/* Trust Badges */}
-                <div className="mt-8 pt-6 border-t border-white/15 grid grid-cols-2 sm:grid-cols-4 gap-3 text-[11px] font-semibold text-blue-100">
-                  <div className="flex items-center gap-2">
-                    <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-                    <span>100% सुरक्षित सिस्टम</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <CreditCard className="w-4 h-4 text-amber-300 shrink-0" />
-                    <span>माता-पिता का UPI मान्य</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Flame className="w-4 h-4 text-orange-400 shrink-0" />
-                    <span>3D फायर आईडी कार्ड</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Users className="w-4 h-4 text-cyan-300 shrink-0" />
-                    <span>3-लेवल पैसिव इनकम</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </section>
-        )}
-
-        {/* 3. Services & Plans Section */}
-        <PlansSection
-          services={systemSettings.services}
-          currentUser={currentUser}
-          onSelectPlan={(planId) => {
-            if (currentUser) {
-              setSponsorJoinPlanId(planId);
-              setSponsorJoinOpen(true);
-            } else {
-              setPreSelectedPlanId(planId);
-              setRegisterModalOpen(true);
-            }
+    <div className="relative min-h-screen bg-gradient-to-b from-[#071024] via-[#060d1f] to-[#050a19] text-slate-100 flex flex-col antialiased pb-20 overflow-x-clip">
+      {/* Foreground Semantic Content Layer */}
+      <div className="relative z-10 flex flex-col min-h-screen">
+        {/* 1. Locked Compact 3D Metallic Header */}
+        <Header
+          user={currentUser}
+          onOpenRegister={() => {
+            setPreSelectedPlanId('normal_10');
+            setRegisterModalOpen(true);
           }}
-          onOpenSponsorJoin={(planId) => {
-            setSponsorJoinPlanId(planId);
-            setSponsorJoinOpen(true);
+          onOpenLogin={() => setLoginModalOpen(true)}
+          onOpenDashboard={() => {
+            window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
+          onOpenAdmin={() => setAdminPanelOpen(true)}
+          onOpenIdCard={() => openIdCardModal(currentUser ? 'owner' : 'sponsor')}
+          onOpenGuidelines={() => setGuidelinesOpen(true)}
+          onOpenFaq={() => scrollToSection('faq')}
+          onOpenLegalCompany={(tab) => openLegalModal(tab)}
+          onLogout={handleLogout}
+          settings={systemSettings}
+          hasActiveSponsor={Boolean(arrivedSponsorId)}
         />
 
-        {/* 4. Digital ID Card Preview / Lookup Section */}
-        <section id="idcard-preview" className="py-6 sm:py-8 max-w-xl mx-auto">
-          <div className="text-center mb-5 px-2">
-            <span className="bg-amber-100 text-amber-900 font-extrabold text-[11px] sm:text-xs px-3 py-1 rounded-full uppercase tracking-wider inline-flex items-center gap-1 border border-amber-200">
-              <QrCode className="w-3.5 h-3.5 text-amber-700" />
-              आधिकारिक डिजिटल पहचान पत्र
-            </span>
-            <h2 className="text-xl sm:text-2xl font-black text-slate-900 mt-2">
-              {currentUser
-                ? 'आपका प्लान-आधारित डिजिटल आईडी कार्ड'
-                : arrivedSponsorId
-                ? 'स्पॉन्सर का डिजिटल आईडी कार्ड'
-                : 'प्लान-आधारित 3D डिजिटल आईडी कार्ड'}
-            </h2>
-            <p className="text-xs text-slate-600 mt-1 font-medium leading-relaxed">
-              हर प्लान (₹10 से ₹1000) के लिए अलग प्रीमियम कार्ड डिज़ाइन — स्पॉन्सर ID से कार्ड देखें या खुद रजिस्टर कर तुरंत अपना कार्ड पाएं
-            </p>
-          </div>
+        {/* 2. Recessed 3D Marquee Announcement Bar */}
+        <AnnouncementBar text={systemSettings.announcementText} />
+
+        {/* Main Content Area */}
+        <main className="flex-1 w-full max-w-6xl mx-auto px-2.5 sm:px-6 safe-wrap">
+          {/* If user is logged in, show their personal User Dashboard elevated in a 3D frame */}
+          {currentUser ? (
+            <div className="py-2.5 sm:py-4 lg:py-5 w-full">
+              <div className="dashboard-3d-frame bg-[#eef2f8] text-slate-900 p-1.5 sm:p-3 lg:p-4 rounded-2xl sm:rounded-3xl border border-blue-300/40 w-full overflow-x-clip">
+                <UserDashboard
+                  user={currentUser}
+                  onUpdateUser={(updated) => setCurrentUser(updated)}
+                  onLogout={handleLogout}
+                  onOpenIdCard={() => openIdCardModal('owner')}
+                  onOpenPromotionKit={() => setPromoKitOpen(true)}
+                  onOpenSponsorJoin={() => {
+                    setSponsorJoinPlanId('normal_10');
+                    setSponsorJoinOpen(true);
+                  }}
+                  requestedTab={dashboardTabReq}
+                  telegramLink={systemSettings.telegramChannel}
+                />
+              </div>
+            </div>
+          ) : (
+            /* Guest Hero Section (Clean Editorial Layout — 3D kept exclusively on ID Card system) */
+            <section className="pt-5 sm:pt-9 pb-5 sm:pb-8">
+              <div className="card-3d-dark rounded-3xl p-5 sm:p-9 lg:p-11 relative overflow-hidden">
+                {/* Subtle studio highlight rim line */}
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-0 left-8 right-8 h-[2px] bg-gradient-to-r from-transparent via-amber-400/70 to-transparent"
+                />
+
+                <div className="relative z-10 max-w-3xl mx-auto text-center flex flex-col items-center">
+                  <p className="text-xs sm:text-sm font-extrabold text-amber-300 tracking-wide mb-3 inline-flex items-center gap-1.5">
+                    <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
+                    <span>आ गया पैसा कमाने के लिए ऑनलाइन का बेस्ट तरीका</span>
+                  </p>
+
+                  <h1
+                    className="text-3xl sm:text-5xl font-black tracking-tight leading-[1.12] text-white text-3d-relief"
+                    style={{ textWrap: 'balance' }}
+                  >
+                    EARN MONEY ONLINE{' '}
+                    <span className="rainbow-text block sm:inline">(EmoneyO)</span>
+                  </h1>
+
+                  <p className="text-xs sm:text-sm md:text-base text-slate-200 mt-4 font-medium leading-relaxed max-w-2xl">
+                    आज के आधुनिक दुनिया में लगभग सबके पास मोबाइल फोन और इंटरनेट उपलब्ध है। इसके जरिए लोग मनोरंजन और बातचीत करते हैं, कुछ लोग पैसा भी कमाते हैं।{' '}
+                    <strong className="text-white underline decoration-amber-400/80 underline-offset-4">
+                      जब गिने चुने लोग पैसा कमा सकते हैं तो आप क्यों नहीं!
+                    </strong>
+                  </p>
+
+                  <p className="text-xs sm:text-sm text-amber-200/95 mt-3 font-bold leading-relaxed max-w-2xl">
+                    इसी बात से प्रेरित होकर हमने EmoneyO को DESIGN किया है, जो SOCIAL MEDIA PLATFORM के माध्यम से SOCIAL NETWORKING द्वारा पैसा कमाने में सहायता करता है। सबसे बड़ी बात ये है कि ARTIFICIALLY INTELLIGENT (AI) के कारण ये और भी आसान हो गया है।
+                  </p>
+
+                  {/* Call to Actions */}
+                  <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPreSelectedPlanId('normal_10');
+                        setRegisterModalOpen(true);
+                      }}
+                      className="btn-3d-gold py-3 px-6 sm:px-7 font-black text-xs sm:text-sm rounded-xl flex items-center gap-2 whitespace-nowrap cursor-pointer"
+                    >
+                      <span>अभी ₹10 से शुरू करें</span>
+                      <ArrowRight className="w-4 h-4 shrink-0" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => openIdCardModal(currentUser ? 'owner' : 'sponsor')}
+                      className="btn-3d-slate py-3 px-5 sm:px-6 font-black text-xs sm:text-sm rounded-xl flex items-center gap-2 whitespace-nowrap cursor-pointer"
+                    >
+                      <QrCode className="w-4 h-4 text-amber-300 shrink-0" />
+                      <span>{arrivedSponsorId ? 'स्पॉन्सर 3D ID कार्ड देखें' : '3D डिजिटल आईडी कार्ड देखें'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setLoginModalOpen(true)}
+                      className="py-2.5 px-4 text-sky-200 hover:text-amber-300 font-bold text-xs sm:text-sm rounded-xl transition-colors whitespace-nowrap cursor-pointer underline-offset-4 hover:underline"
+                    >
+                      आईडी लॉगिन करें
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Balanced Full-Width 4-Column Trust Proof Strip Below Hero */}
+              <div className="mt-4 grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="card-3d-dark rounded-2xl px-3.5 py-3 flex items-center gap-2.5 h-full">
+                  <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0" />
+                  <div className="min-w-0">
+                    <p className="text-xs font-extrabold text-white truncate">100% सुरक्षित सिस्टम</p>
+                    <p className="text-[10.5px] text-slate-400 truncate">सिंगल-डिवाइस सुरक्षा</p>
+                  </div>
+                </div>
+                <div className="card-3d-dark rounded-2xl px-3.5 py-3 flex items-center gap-2.5 h-full">
+                  <CreditCard className="w-5 h-5 text-amber-300 shrink-0" />
+                  <div className="min-w-0">
+                    <p className="text-xs font-extrabold text-white truncate">माता-पिता का UPI मान्य</p>
+                    <p className="text-[10.5px] text-slate-400 truncate">छात्रों के लिए आसान</p>
+                  </div>
+                </div>
+                <div className="card-3d-dark rounded-2xl px-3.5 py-3 flex items-center gap-2.5 h-full">
+                  <Flame className="w-5 h-5 text-orange-400 shrink-0" />
+                  <div className="min-w-0">
+                    <p className="text-xs font-extrabold text-white truncate">3D फायर आईडी कार्ड</p>
+                    <p className="text-[10.5px] text-slate-400 truncate">360° WebGL + PNG</p>
+                  </div>
+                </div>
+                <div className="card-3d-dark rounded-2xl px-3.5 py-3 flex items-center gap-2.5 h-full">
+                  <Users className="w-5 h-5 text-sky-300 shrink-0" />
+                  <div className="min-w-0">
+                    <p className="text-xs font-extrabold text-white truncate">3-लेवल पैसिव इनकम</p>
+                    <p className="text-[10.5px] text-slate-400 truncate">₹10 से ₹1000 प्लान्स</p>
+                  </div>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* 3. Services & Plans Section (Plan Cards + Live Income Calculator) */}
+          <PlansSection
+            services={systemSettings.services}
+            currentUser={currentUser}
+            onSelectPlan={(planId) => {
+              if (currentUser) {
+                setSponsorJoinPlanId(planId);
+                setSponsorJoinOpen(true);
+              } else {
+                setPreSelectedPlanId(planId);
+                setRegisterModalOpen(true);
+              }
+            }}
+            onOpenSponsorJoin={(planId) => {
+              setSponsorJoinPlanId(planId);
+              setSponsorJoinOpen(true);
+            }}
+          />
+
+          {/* 4. Digital ID Card Preview / 360° 3D Studio Section */}
+          <section id="idcard-preview" className="py-8 sm:py-10 max-w-2xl mx-auto">
+            <div className="text-center mb-6 px-2">
+              <p className="text-amber-300 font-extrabold text-xs tracking-wide inline-flex items-center gap-1.5">
+                <QrCode className="w-3.5 h-3.5 text-amber-400" />
+                <span>आधिकारिक डिजिटल पहचान पत्र</span>
+              </p>
+              <h2
+                className="text-2xl sm:text-3xl font-black text-white mt-1.5 text-3d-relief"
+                style={{ textWrap: 'balance' }}
+              >
+                {currentUser
+                  ? 'आपका प्लान-आधारित 3D डिजिटल आईडी कार्ड'
+                  : arrivedSponsorId
+                  ? 'स्पॉन्सर का 3D डिजिटल आईडी कार्ड'
+                  : 'प्लान-आधारित 3D डिजिटल आईडी कार्ड'}
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-300 mt-1.5 font-medium leading-relaxed">
+                हर प्लान (₹10 से ₹1000) के लिए अलग प्रीमियम 3D कार्ड डिज़ाइन — 360° घुमाकर देखें, लेयर एक्सप्लोर करें या स्पॉन्सर ID खोजें
+              </p>
+            </div>
 
           <DigitalIdCard
             user={currentUser}
@@ -910,23 +951,23 @@ export default function App() {
         {/* 5. Common FAQs Section */}
         <FAQSection />
 
-        {/* 6. Mobile-Clear Footer: Platform Name, Contact, Registered Address & Complaint Desk */}
-        <footer className="mt-10 mb-24 sm:mb-10 bg-white rounded-2xl sm:rounded-3xl p-4 sm:p-8 border border-slate-200 shadow-md text-left">
-          {/* Top Brand Identity Header (Clear stacking on narrow mobile viewports) */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-200">
+        {/* 6. Sculpted 3D Architectural Footer: Platform Name, Contact, Registered Address & Complaint Desk */}
+        <footer className="mt-10 mb-24 sm:mb-10 card-3d-dark rounded-2xl sm:rounded-3xl p-4 sm:p-8 text-left text-slate-100">
+          {/* Top Brand Identity Header */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-blue-400/20">
             <div className="flex items-start sm:items-center gap-3.5 min-w-0">
               <EmoLogo variant="badge" size={50} className="shrink-0 mt-0.5 sm:mt-0" />
               <div className="min-w-0">
                 <h3 className="text-xl sm:text-2xl font-black tracking-tight leading-tight flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                   <span className="rainbow-text">{PLATFORM_OFFICE_DETAILS.brandName}</span>
-                  <span className="text-slate-900 text-xs sm:text-sm font-extrabold uppercase tracking-wide">
+                  <span className="text-amber-300 text-xs sm:text-sm font-extrabold tracking-wide">
                     {PLATFORM_OFFICE_DETAILS.tagline}
                   </span>
                 </h3>
-                <p className="text-xs sm:text-sm font-bold text-slate-800 mt-1">
+                <p className="text-xs sm:text-sm font-bold text-white mt-1">
                   {PLATFORM_OFFICE_DETAILS.legalName}
                 </p>
-                <p className="text-xs text-slate-600 font-medium mt-0.5">
+                <p className="text-xs text-slate-300 font-medium mt-0.5">
                   Social Media Networking & Digital Income Platform
                 </p>
               </div>
@@ -935,7 +976,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => openLegalModal('contact')}
-              className="w-full sm:w-auto px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-black text-xs sm:text-sm rounded-xl shadow-sm active:scale-95 transition-all flex items-center justify-center gap-2 shrink-0"
+              className="btn-3d-blue w-full sm:w-auto px-4 py-2.5 font-black text-xs sm:text-sm rounded-xl flex items-center justify-center gap-2 shrink-0 cursor-pointer"
             >
               <MessageSquare className="w-4 h-4 shrink-0" />
               <span>शिकायत / संपर्क करें (Complaint)</span>
@@ -943,17 +984,17 @@ export default function App() {
           </div>
 
           {/* Dedicated High-Contrast 3-Column Strip: Contact | Address | Complaint Desk */}
-          <div className="py-5 border-b border-slate-200 grid grid-cols-1 md:grid-cols-3 gap-3.5">
+          <div className="py-5 border-b border-blue-400/20 grid grid-cols-1 md:grid-cols-3 gap-3.5">
             {/* 1. Platform Contact */}
-            <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 space-y-2.5">
-              <p className="text-xs font-black text-slate-900 uppercase tracking-wide flex items-center gap-1.5">
-                <Mail className="w-4 h-4 text-blue-600 shrink-0" />
+            <div className="recessed-3d rounded-2xl p-4 space-y-2.5 h-full">
+              <p className="text-xs font-black text-white tracking-wide flex items-center gap-1.5">
+                <Mail className="w-4 h-4 text-sky-400 shrink-0" />
                 <span>प्लेटफॉर्म संपर्क (Contact)</span>
               </p>
               <div className="space-y-2 text-xs sm:text-[13px]">
                 <a
                   href={`mailto:${systemSettings.helplineEmail}`}
-                  className="block font-bold text-blue-700 hover:underline break-all leading-snug"
+                  className="block font-bold text-sky-300 hover:text-amber-300 hover:underline break-all leading-snug"
                 >
                   ईमेल: {systemSettings.helplineEmail}
                 </a>
@@ -962,7 +1003,7 @@ export default function App() {
                     href={systemSettings.telegramChannel}
                     target="_blank"
                     rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 font-bold text-sky-700 hover:underline"
+                    className="inline-flex items-center gap-1.5 font-bold text-sky-300 hover:text-amber-300 hover:underline"
                   >
                     <Send className="w-3.5 h-3.5 shrink-0" />
                     <span>टेलीग्राम: {PLATFORM_OFFICE_DETAILS.telegramHandle}</span>
@@ -973,61 +1014,61 @@ export default function App() {
                     href={`https://wa.me/${systemSettings.whatsAppNumber.replace(/\D/g, '')}`}
                     target="_blank"
                     rel="noreferrer"
-                    className="flex items-center gap-1.5 font-bold text-emerald-700 hover:underline"
+                    className="flex items-center gap-1.5 font-bold text-emerald-300 hover:underline"
                   >
                     <Phone className="w-3.5 h-3.5 shrink-0" />
                     <span>WhatsApp: +91 {systemSettings.whatsAppNumber}</span>
                   </a>
                 )}
-                <p className="flex items-center gap-1.5 text-slate-700 font-medium pt-0.5">
-                  <Clock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                <p className="flex items-center gap-1.5 text-slate-300 font-medium pt-0.5">
+                  <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                   <span>{PLATFORM_OFFICE_DETAILS.supportHours}</span>
                 </p>
               </div>
             </div>
 
             {/* 2. Registered Office Address */}
-            <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 space-y-2">
-              <p className="text-xs font-black text-slate-900 uppercase tracking-wide flex items-center gap-1.5">
-                <MapPin className="w-4 h-4 text-rose-600 shrink-0" />
+            <div className="recessed-3d rounded-2xl p-4 space-y-2 h-full">
+              <p className="text-xs font-black text-white tracking-wide flex items-center gap-1.5">
+                <MapPin className="w-4 h-4 text-rose-400 shrink-0" />
                 <span>कार्यालय पता (Office Address)</span>
               </p>
-              <p className="text-xs sm:text-[13px] font-extrabold text-slate-900">
+              <p className="text-xs sm:text-[13px] font-extrabold text-amber-200">
                 {PLATFORM_OFFICE_DETAILS.legalName}
               </p>
-              <p className="text-xs sm:text-[13px] text-slate-800 font-medium leading-relaxed">
+              <p className="text-xs sm:text-[13px] text-slate-200 font-medium leading-relaxed">
                 {PLATFORM_OFFICE_DETAILS.fullAddress}
               </p>
             </div>
 
             {/* 3. Complaint & Grievance Desk */}
-            <div className="rounded-2xl bg-rose-50/70 border border-rose-200 p-4 flex flex-col justify-between gap-3">
+            <div className="recessed-3d border-rose-400/35 rounded-2xl p-4 flex flex-col justify-between gap-3 h-full">
               <div className="space-y-1.5">
-                <p className="text-xs font-black text-rose-900 uppercase tracking-wide flex items-center gap-1.5">
-                  <ShieldCheck className="w-4 h-4 text-rose-600 shrink-0" />
+                <p className="text-xs font-black text-rose-300 tracking-wide flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-rose-400 shrink-0" />
                   <span>शिकायत डेस्क (Complaint / Support)</span>
                 </p>
-                <p className="text-xs sm:text-[13px] text-slate-800 font-medium leading-relaxed">
+                <p className="text-xs sm:text-[13px] text-slate-200 font-medium leading-relaxed">
                   पेमेंट, आईडी वेरिफिकेशन या अकाउंट से जुड़ी किसी भी शिकायत के लिए सीधा मैसेज भेजें — 24 घंटे के भीतर समाधान।
                 </p>
-                <p className="text-xs font-bold text-rose-800 break-all">
+                <p className="text-xs font-bold text-rose-300 break-all">
                   शिकायत ईमेल: {systemSettings.helplineEmail}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => openLegalModal('contact')}
-                className="w-full py-2.5 px-3 bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-xs rounded-xl active:scale-95 transition-all text-center"
+                className="btn-3d-rose w-full py-2.5 px-3 font-extrabold text-xs rounded-xl text-center cursor-pointer"
               >
                 ऑनलाइन शिकायत दर्ज करें →
               </button>
             </div>
           </div>
 
-          {/* Quick Nav Grid (Clear readable contrast & comfortable mobile tap spacing) */}
-          <div className="py-5 border-b border-slate-200 grid grid-cols-2 sm:grid-cols-4 gap-x-4 gap-y-5 text-xs sm:text-[13px] font-semibold text-slate-800">
+          {/* Quick Nav Grid */}
+          <div className="py-5 border-b border-blue-400/20 grid grid-cols-2 sm:grid-cols-4 gap-x-4 gap-y-5 text-xs sm:text-[13px] font-semibold text-slate-200">
             <div>
-              <p className="text-[11px] font-black uppercase tracking-wide text-slate-900 mb-2.5">
+              <p className="text-[11px] font-black tracking-wide text-amber-300 mb-2.5">
                 कंपनी व सेवाएं
               </p>
               <ul className="space-y-2">
@@ -1035,7 +1076,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => openLegalModal('about')}
-                    className="hover:text-blue-700 text-left leading-snug"
+                    className="hover:text-amber-300 text-left leading-snug cursor-pointer"
                   >
                     हमारे बारे में (About)
                   </button>
@@ -1044,7 +1085,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => openLegalModal('services')}
-                    className="hover:text-blue-700 text-left leading-snug"
+                    className="hover:text-amber-300 text-left leading-snug cursor-pointer"
                   >
                     प्लान व सेवाएं (Plans)
                   </button>
@@ -1053,7 +1094,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => openLegalModal('contact')}
-                    className="hover:text-blue-700 text-left leading-snug"
+                    className="hover:text-amber-300 text-left leading-snug cursor-pointer"
                   >
                     संपर्क व शिकायत पेज
                   </button>
@@ -1062,7 +1103,7 @@ export default function App() {
             </div>
 
             <div>
-              <p className="text-[11px] font-black uppercase tracking-wide text-slate-900 mb-2.5">
+              <p className="text-[11px] font-black tracking-wide text-amber-300 mb-2.5">
                 सहायता व कार्ड
               </p>
               <ul className="space-y-2">
@@ -1070,7 +1111,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => scrollToSection('faq')}
-                    className="hover:text-blue-700 text-left leading-snug"
+                    className="hover:text-amber-300 text-left leading-snug cursor-pointer"
                   >
                     सामान्य सवाल (FAQ)
                   </button>
@@ -1079,7 +1120,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setGuidelinesOpen(true)}
-                    className="hover:text-blue-700 text-left leading-snug"
+                    className="hover:text-amber-300 text-left leading-snug cursor-pointer"
                   >
                     उपयोगकर्ता गाइड
                   </button>
@@ -1088,7 +1129,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => openIdCardModal(currentUser ? 'owner' : 'sponsor')}
-                    className="hover:text-blue-700 font-bold text-blue-700 text-left leading-snug"
+                    className="hover:text-amber-300 font-bold text-sky-300 text-left leading-snug cursor-pointer"
                   >
                     डिजिटल ID कार्ड देखें
                   </button>
@@ -1097,7 +1138,7 @@ export default function App() {
             </div>
 
             <div>
-              <p className="text-[11px] font-black uppercase tracking-wide text-slate-900 mb-2.5">
+              <p className="text-[11px] font-black tracking-wide text-amber-300 mb-2.5">
                 कानूनी व नीतियां
               </p>
               <ul className="space-y-2">
@@ -1105,7 +1146,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => openLegalModal('privacy')}
-                    className="hover:text-emerald-700 font-bold text-left leading-snug"
+                    className="hover:text-emerald-200 font-bold text-emerald-300 text-left leading-snug cursor-pointer"
                   >
                     गोपनीयता नीति (Privacy)
                   </button>
@@ -1114,7 +1155,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => openLegalModal('terms')}
-                    className="hover:text-blue-700 text-left leading-snug"
+                    className="hover:text-amber-300 text-left leading-snug cursor-pointer"
                   >
                     नियम व शर्तें (Terms)
                   </button>
@@ -1123,7 +1164,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => openLegalModal('disclaimer')}
-                    className="hover:text-rose-700 text-left leading-snug"
+                    className="hover:text-rose-200 text-rose-300 text-left leading-snug cursor-pointer"
                   >
                     अस्वीकरण (Disclaimer)
                   </button>
@@ -1132,7 +1173,7 @@ export default function App() {
             </div>
 
             <div>
-              <p className="text-[11px] font-black uppercase tracking-wide text-slate-900 mb-2.5">
+              <p className="text-[11px] font-black tracking-wide text-amber-300 mb-2.5">
                 तुरंत एक्शन
               </p>
               <ul className="space-y-2.5">
@@ -1142,9 +1183,9 @@ export default function App() {
                       href={systemSettings.telegramChannel}
                       target="_blank"
                       rel="noreferrer"
-                      className="inline-flex items-center gap-1.5 text-xs font-bold text-sky-800 bg-sky-50 hover:bg-sky-100 px-3 py-1.5 rounded-lg border border-sky-200"
+                      className="btn-3d-slate inline-flex items-center gap-1.5 text-xs font-bold text-sky-200 px-3 py-1.5 rounded-lg"
                     >
-                      <Send className="w-3.5 h-3.5 shrink-0" />
+                      <Send className="w-3.5 h-3.5 shrink-0 text-sky-400" />
                       <span>टेलीग्राम चैनल</span>
                     </a>
                   </li>
@@ -1153,7 +1194,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setAdminPanelOpen(true)}
-                    className="inline-flex items-center gap-1 text-xs font-extrabold text-rose-700 hover:bg-rose-100 bg-rose-50 px-3 py-1.5 rounded-lg border border-rose-200"
+                    className="btn-3d-slate inline-flex items-center gap-1 text-xs font-extrabold text-rose-300 px-3 py-1.5 rounded-lg border-rose-400/35 cursor-pointer"
                   >
                     <span>एडमिन पैनल लॉगिन</span>
                   </button>
@@ -1162,35 +1203,35 @@ export default function App() {
             </div>
           </div>
 
-          {/* Bottom Copyright Row (Safe right padding on mobile so floating Telegram icon never hides text) */}
-          <div className="pt-4 pr-12 sm:pr-0 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5 text-xs text-slate-700 font-medium">
+          {/* Bottom Copyright Row */}
+          <div className="pt-4 pr-12 sm:pr-0 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5 text-xs text-slate-300 font-medium">
             <p className="leading-relaxed">
               © {new Date().getFullYear()}{' '}
-              <strong className="text-slate-900">EmoneyO (EARN MONEY ONLINE)</strong> •{' '}
+              <strong className="text-white">EmoneyO (EARN MONEY ONLINE)</strong> ·{' '}
               {PLATFORM_OFFICE_DETAILS.legalName}. सर्वाधिकार सुरक्षित।
             </p>
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-800 font-bold">
-              <button type="button" onClick={() => openLegalModal('privacy')} className="hover:underline">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-200 font-bold">
+              <button type="button" onClick={() => openLegalModal('privacy')} className="hover:text-amber-300 hover:underline cursor-pointer">
                 Privacy
               </button>
-              <span className="text-slate-400">•</span>
-              <button type="button" onClick={() => openLegalModal('terms')} className="hover:underline">
+              <span className="text-slate-500" aria-hidden="true">·</span>
+              <button type="button" onClick={() => openLegalModal('terms')} className="hover:text-amber-300 hover:underline cursor-pointer">
                 Terms
               </button>
-              <span className="text-slate-400">•</span>
-              <button type="button" onClick={() => openLegalModal('disclaimer')} className="hover:underline">
+              <span className="text-slate-500" aria-hidden="true">·</span>
+              <button type="button" onClick={() => openLegalModal('disclaimer')} className="hover:text-amber-300 hover:underline cursor-pointer">
                 Disclaimer
               </button>
-              <span className="text-slate-400">•</span>
-              <button type="button" onClick={() => openLegalModal('contact')} className="hover:underline text-rose-700">
+              <span className="text-slate-500" aria-hidden="true">·</span>
+              <button type="button" onClick={() => openLegalModal('contact')} className="hover:underline text-rose-300 cursor-pointer">
                 Complaint
               </button>
             </div>
           </div>
         </footer>
-      </main>
+        </main>
 
-      {/* 7. Locked Bottom Navigation */}
+        {/* 7. Locked 3D Bottom Navigation */}
       <FooterNav
         user={currentUser}
         onNavigateHome={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
@@ -1271,11 +1312,11 @@ export default function App() {
       {/* 3. Digital ID Card Popup Modal */}
       {idCardModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-950/80 backdrop-blur-xs animate-in fade-in overflow-y-auto"
+          className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-950/85 animate-in fade-in overflow-y-auto"
           onClick={() => setIdCardModalOpen(false)}
         >
           <div
-            className="bg-white rounded-2xl sm:rounded-3xl shadow-2xl max-w-md w-full p-3.5 sm:p-5 relative my-auto border border-slate-200 max-h-[92dvh] overflow-y-auto"
+            className="bg-white text-slate-900 card-3d-light rounded-2xl sm:rounded-3xl shadow-2xl max-w-lg w-full p-3.5 sm:p-5 relative my-auto max-h-[92dvh] overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-2 pb-2 mb-1">
@@ -1384,8 +1425,8 @@ export default function App() {
 
       {/* 8. MANDATORY PASSWORD UPDATE POPUP (Sponsor-created account first login) */}
       {currentUser?.mustUpdatePassword && (
-        <div className="fixed inset-0 z-80 flex items-center justify-center p-3 sm:p-4 bg-slate-950/90 backdrop-blur-md">
-          <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full overflow-hidden border-2 border-amber-400 animate-zoom-out-in">
+        <div className="fixed inset-0 z-80 flex items-center justify-center p-3 sm:p-4 bg-slate-950/90">
+          <div className="bg-white text-slate-900 rounded-3xl shadow-2xl max-w-md w-full overflow-hidden border-2 border-amber-400 animate-zoom-out-in">
             <div className="bg-gradient-to-r from-amber-500 via-orange-600 to-rose-600 p-4 text-white">
               <div className="flex items-center gap-2.5">
                 <KeyRound className="w-6 h-6 shrink-0" />
@@ -1471,8 +1512,8 @@ export default function App() {
 
       {/* 9. SINGLE-ACTIVE-DEVICE FORCE LOGOUT SECURITY WARNING MODAL */}
       {forceLogoutMessage && (
-        <div className="fixed inset-0 z-90 flex items-center justify-center p-3 sm:p-4 bg-slate-950/90 backdrop-blur-md">
-          <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full overflow-hidden border-2 border-rose-500 animate-zoom-out-in">
+        <div className="fixed inset-0 z-90 flex items-center justify-center p-3 sm:p-4 bg-slate-950/90">
+          <div className="bg-white text-slate-900 rounded-3xl shadow-2xl max-w-md w-full overflow-hidden border-2 border-rose-500 animate-zoom-out-in">
             <div className="bg-gradient-to-r from-rose-600 via-red-600 to-rose-700 p-4 text-white flex items-center gap-3">
               <div className="w-10 h-10 rounded-2xl bg-white/20 flex items-center justify-center shrink-0">
                 <AlertTriangle className="w-6 h-6 text-amber-300" />
@@ -1509,23 +1550,23 @@ export default function App() {
 
       {/* 10. INCOMPLETE / UN-SYNCED REGISTRATION RETRY POPUP */}
       {pendingSyncPrompt && (
-        <div className="fixed inset-0 z-90 flex items-center justify-center p-3 sm:p-4 bg-slate-950/85 backdrop-blur-md">
-          <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full overflow-hidden border-2 border-amber-500 animate-zoom-out-in">
+        <div className="fixed inset-0 z-90 flex items-center justify-center p-3 sm:p-4 bg-slate-950/88">
+          <div className="bg-white text-slate-900 rounded-3xl shadow-2xl max-w-md w-full overflow-hidden border-2 border-amber-500 animate-zoom-out-in">
             <div className="bg-gradient-to-r from-amber-500 via-orange-500 to-amber-600 p-4 text-white flex items-center gap-3">
               <div className="w-10 h-10 rounded-2xl bg-white/20 flex items-center justify-center shrink-0">
                 <RefreshCw className={`w-5 h-5 ${isRetryingSync ? 'animate-spin' : ''}`} />
               </div>
               <div>
-                <h3 className="text-sm sm:text-base font-black">अधूरा रजिस्ट्रेशन / सर्वर सिंक रीट्राई</h3>
+                <h3 className="text-sm sm:text-base font-black">अधूरा रजिस्ट्रेशन पूरा करें</h3>
                 <p className="text-[11px] text-amber-100 font-semibold">
-                  आपका डेटा लोकल स्टोरेज में सुरक्षित है — सर्वर से सिंक करें
+                  आपका विवरण सुरक्षित है — एक क्लिक में पुनः सबमिट करें
                 </p>
               </div>
             </div>
 
             <div className="p-4 sm:p-5 space-y-3.5 text-xs">
               <div className="p-3 bg-amber-50 border border-amber-200 rounded-2xl text-amber-950 font-semibold leading-relaxed">
-                पिछला रजिस्ट्रेशन या सेशन डेटा अभी सर्वर से पूरी तरह सिंक नहीं हो पाया था। लॉगआउट करने के बजाय आपका डेटा सुरक्षित रखा गया है:
+                नेटवर्क बाधा के कारण पिछला फॉर्म अभी पूरी तरह सबमिट नहीं हो पाया था। आपका विवरण सुरक्षित है:
               </div>
 
               <div className="space-y-2 max-h-40 overflow-y-auto">
@@ -1538,7 +1579,7 @@ export default function App() {
                       )}
                     </p>
                     <p className="text-[11px] text-slate-600">
-                      {item.user?.email || item.payload?.email || ''} • {item.reason}
+                      {item.user?.email || item.payload?.email || ''}
                     </p>
                   </div>
                 ))}
@@ -1548,7 +1589,7 @@ export default function App() {
                       {pendingSyncPrompt.cachedUser.name} ({pendingSyncPrompt.cachedUser.memberId})
                     </p>
                     <p className="text-[11px] text-slate-600">
-                      लोकल कैश प्रोफ़ाइल सर्वर के साथ सिंक के लिए तैयार है।
+                      प्रोफ़ाइल अपडेट के लिए तैयार है।
                     </p>
                   </div>
                 )}
@@ -1568,7 +1609,7 @@ export default function App() {
                   className="flex-1 py-3 px-4 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-black rounded-xl shadow-md flex items-center justify-center gap-1.5 active:scale-95 transition-all disabled:opacity-50"
                 >
                   <RefreshCw className={`w-4 h-4 ${isRetryingSync ? 'animate-spin' : ''}`} />
-                  <span>{isRetryingSync ? 'सिंक हो रहा है...' : 'अभी सर्वर से सिंक रीट्राई करें'}</span>
+                  <span>{isRetryingSync ? 'भेजा जा रहा है...' : 'पुनः सबमिट करें'}</span>
                 </button>
                 <button
                   type="button"
@@ -1588,8 +1629,8 @@ export default function App() {
 
       {/* 11. REJECTED ACCOUNT REASON POPUP (Shown on EVERY login / refresh for rejected members) */}
       {rejectionPopupUser && (
-        <div className="fixed inset-0 z-90 flex items-center justify-center p-3 sm:p-4 bg-slate-950/90 backdrop-blur-md">
-          <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full overflow-hidden border-2 border-rose-600 animate-zoom-out-in">
+        <div className="fixed inset-0 z-90 flex items-center justify-center p-3 sm:p-4 bg-slate-950/90">
+          <div className="bg-white text-slate-900 rounded-3xl shadow-2xl max-w-md w-full overflow-hidden border-2 border-rose-600 animate-zoom-out-in">
             <div className="bg-gradient-to-r from-rose-700 via-red-600 to-rose-700 p-4 text-white flex items-center gap-3">
               <div className="w-10 h-10 rounded-2xl bg-white/20 flex items-center justify-center shrink-0">
                 <XCircle className="w-6 h-6 text-amber-200" />
@@ -1642,6 +1683,7 @@ export default function App() {
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 }

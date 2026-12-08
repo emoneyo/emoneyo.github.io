@@ -21,3 +21,8 @@
 10. **OwnerUid Hijack**: `update(/members/EMO10X)` changing `ownerUid` to another UID -> `PERMISSION_DENIED`.
 11. **Backdated Timestamp Injection**: `create(/members/EMO10X)` with `createdAt` != `request.time` -> `PERMISSION_DENIED`.
 12. **Unauthorized Config Write**: `update(/appConfig/public)` by non-admin user -> `PERMISSION_DENIED`.
+13. **Registration Inbox PII Read/List**: `get(/registrationInbox/RSP-1)` or `list(/registrationInbox)` by unauthenticated or non-admin user -> `PERMISSION_DENIED`.
+14. **Registration Inbox Password Leak Attempt**: `create(/registrationInbox/RSP-2)` containing `password` or `securityAnswer` ghost field -> `PERMISSION_DENIED`.
+15. **Registration Inbox Self-Approve / Seen Spoof**: `create(/registrationInbox/RSP-3)` with `verificationStatus: 'approved'` or `seenByAdmin: true` or `canShareReferral: true` -> `PERMISSION_DENIED`.
+16. **Registration Inbox Tamper / Delete**: `update(/registrationInbox/RSP-1)` by non-admin or `delete(/registrationInbox/RSP-1)` by anyone -> `PERMISSION_DENIED`.
+

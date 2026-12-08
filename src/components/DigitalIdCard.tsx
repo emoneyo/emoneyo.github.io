@@ -24,10 +24,16 @@ import {
   BadgeCheck,
   Loader2,
   AlertCircle,
+  Box,
 } from 'lucide-react';
 import { User, AvatarFrameType } from '../types';
 import { EmoLogo, EmoneyOSpan } from './EmoLogo';
 import { LiveAvatarFrame, ALL_AVATAR_FRAMES } from './LiveAvatarFrame';
+import { Tilt3DCard } from './Tilt3DCard';
+import {
+  InteractiveIdCard3DViewer,
+  type CardMetalFinishId,
+} from './three/InteractiveIdCard3DViewer';
 import { api, buildReferralLink } from '../services/api';
 import {
   getIdCardPlanTheme,
@@ -35,6 +41,25 @@ import {
   PLATFORM_OFFICE_DETAILS,
   PUBLIC_PLAN_THEME_LIST,
 } from '../utils/idCardThemes';
+
+function mapThemeToFinish(key: string): CardMetalFinishId {
+  switch (key) {
+    case 'normal_10':
+      return 'sapphire';
+    case 'normal_50':
+      return 'emerald';
+    case 'normal_100':
+    case 'fast_500':
+      return 'gold';
+    case 'fast_100':
+      return 'platinum';
+    case 'fast_1000':
+    case 'official':
+      return 'rose';
+    default:
+      return 'gold';
+  }
+}
 
 interface DigitalIdCardProps {
   user: User | null;
@@ -170,6 +195,12 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
   const [previewPlanTheme, setPreviewPlanTheme] = useState<IdCardPlanTheme>(
     PUBLIC_PLAN_THEME_LIST[2] // Highlight ₹100 Pro by default
   );
+
+  // 3D WebGL Studio vs Flat Interactive Flip Card switcher
+  const [guest3DMode, setGuest3DMode] = useState<'studio' | 'card'>(() =>
+    isModal ? 'card' : 'studio'
+  );
+  const [card3DMode, setCard3DMode] = useState<'card' | 'studio'>('card');
 
   // Owner's selected 3D avatar frame
   const ownerTheme = user ? getIdCardPlanTheme(user) : null;
@@ -627,10 +658,10 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
         : 'EMO1KPLT01';
 
     return (
-      <div className="w-full max-w-md mx-auto">
+      <div className={`w-full ${isModal ? 'max-w-lg' : 'max-w-2xl'} mx-auto`}>
         <div
-          className={`w-full bg-white ${
-            isModal ? '' : 'rounded-3xl shadow-xl border border-slate-200 p-4 sm:p-6'
+          className={`w-full bg-white text-slate-900 ${
+            isModal ? '' : 'card-3d-light rounded-3xl p-4 sm:p-6'
           } text-left`}
         >
           {/* Header */}
@@ -667,7 +698,7 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
               <button
                 type="submit"
                 disabled={isLoadingSponsor}
-                className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-black text-xs sm:text-sm rounded-xl shadow-md shadow-blue-600/20 transition-all shrink-0 active:scale-95 flex items-center gap-1.5 disabled:opacity-60"
+                className="px-4 py-2.5 btn-3d-blue text-white font-black text-xs sm:text-sm rounded-xl transition-all shrink-0 flex items-center gap-1.5 disabled:opacity-60 cursor-pointer"
               >
                 {isLoadingSponsor ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -745,74 +776,126 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
               })}
             </div>
 
-            {/* Live Compact Plan Card Preview */}
-            <div
-              className={`relative rounded-2xl overflow-hidden border-2 ${previewPlanTheme.borderClass} ${previewPlanTheme.frontBgClass} text-white p-3.5 shadow-lg transition-all duration-300`}
-            >
-              <div
-                className={`absolute top-0 left-0 right-0 h-1 bg-gradient-to-r ${previewPlanTheme.accentStripClass}`}
-              />
-              <div
-                className={`absolute -right-6 -bottom-6 w-28 h-28 rounded-full blur-2xl pointer-events-none ${previewPlanTheme.glowClass}`}
-              />
-
-              <div className="relative z-10 flex items-center justify-between gap-2 pb-2 border-b border-white/15">
-                <div className="flex items-center gap-2 min-w-0">
-                  <EmoLogo variant="badge" size={26} />
-                  <div className="leading-none">
-                    <p className="text-xs font-black rainbow-text">EmoneyO</p>
-                    <p className="text-[8px] font-bold text-amber-200 mt-0.5">
-                      EARN MONEY ONLINE
-                    </p>
-                  </div>
-                </div>
-                <span
-                  className={`text-[9.5px] font-black px-2 py-0.5 rounded-md uppercase tracking-wide whitespace-nowrap ${previewPlanTheme.tierBadgeClass}`}
+            {/* Interactive Plan Preview Mode Switcher */}
+            <div className="flex items-center justify-between gap-2 pt-0.5">
+              <span className="text-[11px] font-bold text-slate-600">
+                {guest3DMode === 'studio'
+                  ? '360° घुमाएँ · लेयर एक्सप्लोर करें'
+                  : 'कॉम्पैक्ट 3D टिल्ट प्रिव्यू'}
+              </span>
+              <div className="inline-flex items-center p-0.5 rounded-xl bg-slate-100 border border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setGuest3DMode('studio')}
+                  className={`px-2.5 py-1 rounded-lg text-[10.5px] font-black transition-all flex items-center gap-1 cursor-pointer ${
+                    guest3DMode === 'studio'
+                      ? 'bg-slate-900 text-amber-300 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
                 >
-                  {previewPlanTheme.tierCode} • {previewPlanTheme.priceLabel}
-                </span>
-              </div>
-
-              <div className="relative z-10 flex items-center justify-between gap-3 py-2.5">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-11 h-11 rounded-full bg-white/15 border-2 border-white/40 flex items-center justify-center text-sm font-black shrink-0">
-                    YOU
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-sm font-black text-white truncate">आपका नाम यहाँ</p>
-                    <p className={`text-[11px] font-mono font-bold ${previewPlanTheme.idTextClass}`}>
-                      {sampleCardId}
-                    </p>
-                    <p className={`text-[10px] font-semibold truncate ${previewPlanTheme.planTextClass}`}>
-                      {previewPlanTheme.tierSubtitle} ({previewPlanTheme.priceLabel})
-                    </p>
-                  </div>
-                </div>
-                <div className="text-right shrink-0">
-                  <span className="inline-flex items-center gap-0.5 text-[9px] font-black bg-emerald-400 text-slate-950 px-1.5 py-0.5 rounded">
-                    <BadgeCheck className="w-2.5 h-2.5" />
-                    SAMPLE
-                  </span>
-                  <p className="text-[8.5px] text-white/75 mt-1 font-medium">
-                    3D + QR + PNG
-                  </p>
-                </div>
-              </div>
-
-              <div className="relative z-10 pt-1.5 border-t border-white/10 flex items-center justify-between text-[9px] text-white/80">
-                <span className="truncate">{previewPlanTheme.categoryLabel}</span>
-                <span className="font-semibold text-white whitespace-nowrap">
-                  रजिस्ट्रेशन पर तुरंत मिलेगा
-                </span>
+                  <Box className="w-3 h-3" />
+                  <span>360° 3D Studio</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGuest3DMode('card')}
+                  className={`px-2.5 py-1 rounded-lg text-[10.5px] font-black transition-all cursor-pointer ${
+                    guest3DMode === 'card'
+                      ? 'bg-white text-slate-900 shadow-xs border border-slate-200'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Flat Preview
+                </button>
               </div>
             </div>
+
+            {guest3DMode === 'studio' ? (
+              <InteractiveIdCard3DViewer
+                compact
+                name="आपका नाम यहाँ"
+                memberId={sampleCardId}
+                planTitle={previewPlanTheme.tierSubtitle}
+                priceLabel={previewPlanTheme.priceLabel}
+                categoryLabel={previewPlanTheme.categoryLabel}
+                statusLabel="SAMPLE 3D PASS"
+                sponsorId="EMO10ADMIN01"
+                email={helplineEmail}
+                officeLine={PLATFORM_OFFICE_DETAILS.fullAddress}
+                initialFinish={mapThemeToFinish(previewPlanTheme.key)}
+              />
+            ) : (
+              /* Live Compact Plan Card Preview with CSS 3D Pointer Tilt */
+              <Tilt3DCard maxTilt={6} glareOpacity={0.16} className="rounded-2xl">
+                <div
+                  className={`relative rounded-2xl overflow-hidden border-2 ${previewPlanTheme.borderClass} ${previewPlanTheme.frontBgClass} text-white p-3.5 shadow-lg transition-all duration-300`}
+                >
+                  <div
+                    className={`absolute top-0 left-0 right-0 h-1 bg-gradient-to-r ${previewPlanTheme.accentStripClass}`}
+                  />
+                  <div
+                    className={`absolute -right-6 -bottom-6 w-28 h-28 rounded-full blur-2xl pointer-events-none ${previewPlanTheme.glowClass}`}
+                  />
+
+                  <div className="relative z-10 flex items-center justify-between gap-2 pb-2 border-b border-white/15">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <EmoLogo variant="badge" size={26} />
+                      <div className="leading-none">
+                        <p className="text-xs font-black rainbow-text">EmoneyO</p>
+                        <p className="text-[8px] font-bold text-amber-200 mt-0.5">
+                          EARN MONEY ONLINE
+                        </p>
+                      </div>
+                    </div>
+                    <span
+                      className={`text-[9.5px] font-black px-2 py-0.5 rounded-md uppercase tracking-wide whitespace-nowrap ${previewPlanTheme.tierBadgeClass}`}
+                    >
+                      {previewPlanTheme.tierCode} • {previewPlanTheme.priceLabel}
+                    </span>
+                  </div>
+
+                  <div className="relative z-10 flex items-center justify-between gap-3 py-2.5">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-11 h-11 rounded-full bg-white/15 border-2 border-white/40 flex items-center justify-center text-sm font-black shrink-0">
+                        YOU
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-sm font-black text-white truncate">आपका नाम यहाँ</p>
+                        <p className={`text-[11px] font-mono font-bold ${previewPlanTheme.idTextClass}`}>
+                          {sampleCardId}
+                        </p>
+                        <p className={`text-[10px] font-semibold truncate ${previewPlanTheme.planTextClass}`}>
+                          {previewPlanTheme.tierSubtitle} ({previewPlanTheme.priceLabel})
+                        </p>
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <span className="inline-flex items-center gap-0.5 text-[9px] font-black bg-emerald-400 text-slate-950 px-1.5 py-0.5 rounded">
+                        <BadgeCheck className="w-2.5 h-2.5" />
+                        SAMPLE
+                      </span>
+                      <p className="text-[8.5px] text-white/75 mt-1 font-medium">
+                        3D + QR + PNG
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="relative z-10 pt-1.5 border-t border-white/10 flex items-center justify-between text-[9px] text-white/80">
+                    <span className="truncate">{previewPlanTheme.categoryLabel}</span>
+                    <span className="font-semibold text-white whitespace-nowrap">
+                      रजिस्ट्रेशन पर तुरंत मिलेगा
+                    </span>
+                  </div>
+                </div>
+              </Tilt3DCard>
+            )}
 
             {/* Primary & Secondary CTAs */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
               <button
                 type="button"
                 onClick={() => onOpenRegister?.(previewPlanTheme.planId, 'EMO10ADMIN01')}
-                className="w-full py-3 px-4 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-slate-950 font-black text-xs sm:text-sm rounded-xl shadow-md shadow-amber-500/25 active:scale-95 transition-all flex items-center justify-center gap-1.5"
+                className="w-full py-3 px-4 btn-3d-gold text-slate-950 font-black text-xs sm:text-sm rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <UserPlus className="w-4 h-4 shrink-0" />
                 <span>खुद रजिस्टर करें ({previewPlanTheme.priceLabel})</span>
@@ -820,7 +903,7 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
               <button
                 type="button"
                 onClick={() => onOpenLogin?.()}
-                className="w-full py-3 px-4 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs sm:text-sm rounded-xl active:scale-95 transition-all flex items-center justify-center gap-1.5"
+                className="w-full py-3 px-4 btn-3d-slate text-white font-bold text-xs sm:text-sm rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <LogIn className="w-4 h-4 shrink-0 text-sky-300" />
                 <span>पहले से ID है? लॉगिन करें</span>
@@ -839,7 +922,11 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
   const referralUrl = buildReferralLink(displayUser.memberId);
 
   return (
-    <div className="w-full max-w-md mx-auto flex flex-col items-center">
+    <div
+      className={`w-full ${
+        card3DMode === 'studio' && !isModal ? 'max-w-2xl' : 'max-w-md'
+      } mx-auto flex flex-col items-center transition-all`}
+    >
       {/* Logged-in Member 2-Tab Switcher: My Card vs Sponsor Card */}
       {user && (
         <div className="w-full grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-2xl border border-slate-200 mb-3">
@@ -908,21 +995,72 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
       )}
 
       {/* Active Plan Tier Summary Line */}
-      <div className="w-full flex items-center justify-between gap-2 px-1 mb-2">
-        <span className="text-[11px] font-extrabold text-slate-700 flex items-center gap-1.5">
-          <Crown className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-          <span>{activeTheme.tierLabelHi}</span>
-          <span className="text-slate-400">•</span>
-          <span className="text-blue-700 tabular-nums">{activeTheme.priceLabel}</span>
-        </span>
-        <button
-          type="button"
-          onClick={() => setIsFlipped((prev) => !prev)}
-          className="text-[11px] font-bold text-slate-600 hover:text-blue-700 flex items-center gap-1"
+      <div className="w-full flex flex-wrap items-center justify-between gap-2 px-1 mb-2">
+        <span
+          className={`text-[11px] font-extrabold flex items-center gap-1.5 ${
+            isModal ? 'text-slate-700' : 'text-slate-200'
+          }`}
         >
-          <RotateCw className="w-3 h-3" />
-          <span>{isFlipped ? 'सामने देखें' : 'पीछे देखें'}</span>
-        </button>
+          <Crown className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+          <span>{activeTheme.tierLabelHi}</span>
+          <span className={isModal ? 'text-slate-400' : 'text-slate-500'}>·</span>
+          <span className={`${isModal ? 'text-blue-700' : 'text-amber-300'} tabular-nums`}>
+            {activeTheme.priceLabel}
+          </span>
+        </span>
+        <div className="flex items-center gap-1.5">
+          <div
+            className={`inline-flex items-center p-0.5 rounded-lg border ${
+              isModal
+                ? 'bg-slate-100 border-slate-200'
+                : 'bg-slate-900/90 border-blue-400/25'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => setCard3DMode('card')}
+              className={`px-2 py-0.5 rounded-md text-[10px] font-black transition-all cursor-pointer ${
+                card3DMode === 'card'
+                  ? isModal
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'bg-blue-600 text-white shadow-xs'
+                  : isModal
+                  ? 'text-slate-600 hover:text-slate-900'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              Flip Card
+            </button>
+            <button
+              type="button"
+              onClick={() => setCard3DMode('studio')}
+              className={`px-2 py-0.5 rounded-md text-[10px] font-black transition-all flex items-center gap-1 cursor-pointer ${
+                card3DMode === 'studio'
+                  ? 'bg-amber-400 text-slate-950 shadow-xs'
+                  : isModal
+                  ? 'text-slate-600 hover:text-slate-900'
+                  : 'text-amber-300 hover:text-amber-200'
+              }`}
+            >
+              <Box className="w-3 h-3" />
+              <span>360° 3D Studio</span>
+            </button>
+          </div>
+          {card3DMode === 'card' && (
+            <button
+              type="button"
+              onClick={() => setIsFlipped((prev) => !prev)}
+              className={`text-[11px] font-bold flex items-center gap-1 cursor-pointer ${
+                isModal
+                  ? 'text-slate-600 hover:text-blue-700'
+                  : 'text-sky-300 hover:text-amber-300'
+              }`}
+            >
+              <RotateCw className="w-3 h-3" />
+              <span>{isFlipped ? 'सामने देखें' : 'पीछे देखें'}</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Owner Toolbar: 3D Frame Selector & Privacy Settings */}
@@ -966,16 +1104,38 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
         </div>
       )}
 
-      {/* ==================== 3D FLIP PLAN-TIERED ID CARD ==================== */}
-      <div
-        className="w-full perspective-1000 select-none cursor-pointer"
-        onClick={() => setIsFlipped((prev) => !prev)}
-      >
-        <div
-          className={`relative w-full min-h-[268px] sm:min-h-[286px] transition-transform duration-700 transform-style-3d ${
-            isFlipped ? 'rotate-y-180' : ''
-          }`}
-        >
+      {/* ==================== 360° WEBGL STUDIO OR 3D FLIP PLAN-TIERED ID CARD ==================== */}
+      {card3DMode === 'studio' ? (
+        <div className="w-full">
+          <InteractiveIdCard3DViewer
+            compact={isModal}
+            name={displayUser.name}
+            memberId={displayUser.memberId}
+            planTitle={displayUser.planName}
+            priceLabel={activeTheme.priceLabel}
+            categoryLabel={activeTheme.categoryLabel}
+            statusLabel={
+              displayUser.verificationStatus === 'approved' ? 'Verified' : 'Pending'
+            }
+            sponsorId={displayUser.sponsorId || 'EMO10ADMIN01'}
+            email={helplineEmail}
+            officeLine={PLATFORM_OFFICE_DETAILS.fullAddress}
+            qrDataUrl={qrDataUrl}
+            avatarUrl={displayUser.profilePic}
+            initialFinish={mapThemeToFinish(activeTheme.key)}
+          />
+        </div>
+      ) : (
+        <Tilt3DCard maxTilt={5.5} glareOpacity={0.14} className="w-full rounded-3xl">
+          <div
+            className="w-full perspective-1000 select-none cursor-pointer"
+            onClick={() => setIsFlipped((prev) => !prev)}
+          >
+            <div
+              className={`relative w-full min-h-[268px] sm:min-h-[286px] transition-transform duration-700 transform-style-3d ${
+                isFlipped ? 'rotate-y-180' : ''
+              }`}
+            >
           {/* ---------- FRONT FACE ---------- */}
           <div
             className={`absolute inset-0 backface-hidden rounded-3xl overflow-hidden shadow-2xl border-2 ${activeTheme.borderClass} ${activeTheme.frontBgClass} text-white p-3.5 sm:p-5 flex flex-col justify-between`}
@@ -1183,8 +1343,10 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
               </div>
             </div>
           </div>
-        </div>
-      </div>
+            </div>
+          </div>
+        </Tilt3DCard>
+      )}
 
       {/* ==================== ACTION BUTTONS BELOW CARD ==================== */}
       <div className="w-full mt-3.5 space-y-2.5">
@@ -1284,7 +1446,9 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowChangeSponsorForm((prev) => !prev)}
-                  className="font-bold text-blue-700 hover:underline flex items-center gap-1"
+                  className={`font-bold hover:underline flex items-center gap-1 cursor-pointer ${
+                    isModal ? 'text-blue-700' : 'text-sky-300'
+                  }`}
                 >
                   <Search className="w-3.5 h-3.5" />
                   <span>{showChangeSponsorForm ? 'खोज बंद करें' : 'दूसरा स्पॉन्सर खोजें'}</span>
@@ -1292,14 +1456,22 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
                 <button
                   type="button"
                   onClick={() => onOpenLogin?.()}
-                  className="font-bold text-slate-600 hover:text-slate-900"
+                  className={`font-bold cursor-pointer ${
+                    isModal
+                      ? 'text-slate-600 hover:text-slate-900'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
                 >
                   पहले से ID है? लॉगिन →
                 </button>
               </div>
             )}
 
-            <p className="text-[11px] text-slate-500 text-center">
+            <p
+              className={`text-[11px] text-center ${
+                isModal ? 'text-slate-500' : 'text-slate-400'
+              }`}
+            >
               सुरक्षा नीति: केवल अपना व्यक्तिगत आईडी कार्ड ही PNG में डाउनलोड किया जा सकता है।
             </p>
           </>
@@ -1343,8 +1515,8 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
 
       {/* ==================== PRIVACY SETTINGS MODAL (OWNER ONLY) ==================== */}
       {showPrivacyPanel && isActualOwner && (
-        <div className="fixed inset-0 z-60 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-xs animate-in fade-in">
-          <div className="bg-white rounded-3xl shadow-2xl max-w-sm w-full overflow-hidden flex flex-col border border-slate-200 text-left">
+        <div className="fixed inset-0 z-60 flex items-center justify-center p-3 sm:p-4 bg-slate-950/85 animate-in fade-in">
+          <div className="bg-white text-slate-900 rounded-3xl shadow-2xl max-w-sm w-full overflow-hidden flex flex-col border border-slate-200 text-left">
             <div className="bg-slate-900 px-4 py-3.5 text-white flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Lock className="w-4 h-4 text-amber-300" />

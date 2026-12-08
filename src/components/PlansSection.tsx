@@ -110,39 +110,44 @@ export const PlansSection: React.FC<PlansSectionProps> = ({
   const totalTeamCount = countL1 + countL2 + countL3;
 
   return (
-    <section id="plans" className="w-full py-6 sm:py-10 px-3 sm:px-6 max-w-6xl mx-auto">
+    <section id="plans" className="w-full py-7 sm:py-11 px-1 sm:px-2 max-w-6xl mx-auto">
       {/* Section Header */}
-      <div className="text-center max-w-2xl mx-auto mb-6 sm:mb-8">
-        <span className="bg-blue-100 text-blue-700 font-extrabold text-xs px-3 py-1 rounded-full uppercase tracking-wider inline-flex items-center gap-1">
-          <Sparkles className="w-3.5 h-3.5 text-blue-600" />
-          ऑफिशियल अर्निंग सर्विसेज
-        </span>
-        <h2 className="text-2xl sm:text-3xl font-black text-slate-900 mt-2 tracking-tight">
+      <div className="text-center max-w-2xl mx-auto mb-7 sm:mb-9">
+        <p className="text-amber-300 font-extrabold text-xs tracking-wide inline-flex items-center gap-1.5">
+          <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+          <span>ऑफिशियल अर्निंग सर्विसेज</span>
+        </p>
+        <h2
+          className="text-2xl sm:text-4xl font-black text-white mt-2 tracking-tight text-3d-relief"
+          style={{ textWrap: 'balance' }}
+        >
           अपनी सुविधानुसार प्लान चुनें और कमाई शुरू करें
         </h2>
-        <p className="text-xs sm:text-sm text-slate-600 mt-1.5 font-medium">
-          EmoneyO (EARN MONEY ONLINE) दो अद्वितीय मॉडल्स प्रदान करता है - कम इन्वेस्टमेंट में तुरंत शुरुआत करें!
+        <p className="text-xs sm:text-sm text-slate-300 mt-2 font-medium leading-relaxed">
+          EmoneyO (EARN MONEY ONLINE) दो अद्वितीय मॉडल्स प्रदान करता है — कम इन्वेस्टमेंट में तुरंत शुरुआत करें!
         </p>
 
-        {/* Category Tabs: Normal vs Fast */}
-        <div className="mt-6 grid grid-cols-1 min-[420px]:grid-cols-2 sm:inline-flex justify-center p-1 bg-slate-200/80 rounded-2xl shadow-inner max-w-full gap-1">
+        {/* Sculpted 3D Category Tabs: Normal vs Fast */}
+        <div className="mt-6 grid grid-cols-1 min-[440px]:grid-cols-2 sm:inline-flex justify-center p-1.5 recessed-3d rounded-2xl max-w-full gap-1.5">
           <button
+            type="button"
             onClick={() => setActiveTab('normal')}
-            className={`flex items-center justify-center gap-1.5 py-2.5 sm:py-2 px-3 sm:px-6 rounded-xl font-black text-[11px] sm:text-sm transition-all min-w-0 ${
+            className={`flex items-center justify-center gap-1.5 py-2.5 sm:py-2 px-3 sm:px-6 rounded-xl font-black text-[11px] sm:text-sm transition-all min-w-0 cursor-pointer ${
               activeTab === 'normal'
-                ? 'bg-blue-700 text-white shadow-md'
-                : 'text-slate-700 hover:text-slate-950'
+                ? 'btn-3d-gold'
+                : 'text-slate-200 hover:text-white hover:bg-white/5'
             }`}
           >
-            <Zap className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-300 shrink-0" />
+            <Zap className={`w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 ${activeTab === 'normal' ? 'text-slate-950' : 'text-amber-400'}`} />
             <span className="safe-wrap">1️⃣ NORMAL EARNING SERVICE</span>
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab('fast')}
-            className={`flex items-center justify-center gap-1.5 py-2.5 sm:py-2 px-3 sm:px-6 rounded-xl font-black text-[11px] sm:text-sm transition-all min-w-0 ${
+            className={`flex items-center justify-center gap-1.5 py-2.5 sm:py-2 px-3 sm:px-6 rounded-xl font-black text-[11px] sm:text-sm transition-all min-w-0 cursor-pointer ${
               activeTab === 'fast'
-                ? 'bg-blue-700 text-white shadow-md'
-                : 'text-slate-700 hover:text-slate-950'
+                ? 'btn-3d-blue'
+                : 'text-slate-200 hover:text-white hover:bg-white/5'
             }`}
           >
             <TrendingUp className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-300 shrink-0" />
@@ -152,129 +157,138 @@ export const PlansSection: React.FC<PlansSectionProps> = ({
       </div>
 
       {/* Plan Cards Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-5 sm:gap-6">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-6 sm:gap-7 items-stretch">
         {(activeTab === 'normal' ? normalPlans : fastPlans).map((plan) => {
           const isPro = plan.id === 'normal_100';
           const isPlatinum = plan.id === 'fast_1000';
+          const isFeatured = isPro || isPlatinum;
 
           return (
-            <div
-              key={plan.id}
-              className={`relative bg-white rounded-3xl p-5 sm:p-6 border transition-all duration-200 hover:-translate-y-1 hover:shadow-xl flex flex-col justify-between ${
-                isPro || isPlatinum
-                  ? 'border-amber-400 shadow-amber-500/10 ring-2 ring-amber-400/30'
-                  : 'border-slate-200 shadow-md'
-              }`}
-            >
-              {(isPro || isPlatinum) && (
-                <div className="absolute -top-3 left-1/2 -translate-x-1/2 bg-gradient-to-r from-amber-500 to-amber-600 text-white font-extrabold text-[10px] px-3 py-0.5 rounded-full uppercase tracking-wider shadow-md flex items-center gap-1">
-                  <Award className="w-3 h-3" />
-                  सर्वाधिक लोकप्रिय (TOP RECOMMENDED)
-                </div>
-              )}
+            <div key={plan.id} className="rounded-3xl h-full">
+              <div
+                className={`relative rounded-3xl p-5 sm:p-6 flex flex-col justify-between h-full text-slate-100 transition-transform duration-200 hover:-translate-y-0.5 ${
+                  isFeatured ? 'card-3d-gold' : 'card-3d-dark'
+                }`}
+              >
+                {/* Top metallic accent sheen */}
+                <div
+                  aria-hidden="true"
+                  className={`pointer-events-none absolute top-0 left-6 right-6 h-[2px] rounded-full ${
+                    isFeatured
+                      ? 'bg-gradient-to-r from-transparent via-amber-300 to-transparent'
+                      : 'bg-gradient-to-r from-transparent via-sky-400/75 to-transparent'
+                  }`}
+                />
 
-              <div>
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-black uppercase tracking-wider px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700">
-                    {plan.category === 'normal' ? 'Normal Plan' : '3-Level Fast Plan'}
-                  </span>
-                  <span className="text-xs font-bold text-slate-500">
-                    {plan.category === 'normal' ? 'डायरेक्ट इनकम' : '3-Level Team Income'}
-                  </span>
-                </div>
+                <div>
+                  {/* Quiet unboxed kicker metadata row (zero pill sandwiches) */}
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
+                    <span className={isFeatured ? 'text-amber-300' : 'text-sky-300'}>
+                      {plan.category === 'normal' ? 'Normal Plan' : '3-Level Fast Plan'}
+                      {isFeatured ? ' · टॉप प्लान' : ''}
+                    </span>
+                    <span className="text-slate-400">
+                      {plan.category === 'normal' ? 'डायरेक्ट इनकम' : '3-Level Income'}
+                    </span>
+                  </div>
 
-                <h3 className="text-lg sm:text-xl font-black text-slate-900 mt-2">
-                  {plan.title}
-                </h3>
+                  {isFeatured && (
+                    <p className="mt-1.5 inline-flex items-center gap-1 text-[10.5px] font-extrabold text-amber-300 tracking-wide">
+                      <Award className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      <span>सर्वाधिक लोकप्रिय (Top Recommended)</span>
+                    </p>
+                  )}
 
-                <div className="my-3 flex items-baseline gap-1">
-                  <span className="text-3xl sm:text-4xl font-black text-blue-700">₹{plan.price}</span>
-                  <span className="text-xs text-slate-500 font-semibold">/ एकमुश्त सर्विस चार्ज</span>
-                </div>
+                  <h3 className="text-lg sm:text-xl font-black text-white mt-2 text-3d-relief">
+                    {plan.title}
+                  </h3>
 
-                {/* Earnings Highlight Box */}
-                <div className="p-3 bg-blue-50/70 border border-blue-200 rounded-2xl mb-4">
-                  {plan.category === 'normal' ? (
-                    <div>
-                      <p className="text-xs text-blue-900 font-bold">प्रत्येक डाउनलाइन पर कमाई:</p>
-                      <p className="text-xl font-black text-emerald-600 mt-0.5">
-                        ₹{plan.perDownline} <span className="text-xs font-bold text-slate-600">प्रति रेफर</span>
-                      </p>
-                      <p className="text-[11px] text-slate-600 mt-1 font-medium">
-                        {plan.price === 10 && 'सिर्फ ₹10 में सीखें और डाउनलाइन पर ₹3 कमाएं!'}
-                        {plan.price === 50 && 'शानदार ₹20 मार्जिन (40% सीधा मुनाफा)!'}
-                        {plan.price === 100 && 'बंपर ₹55 मार्जिन (55% सीधा भारी रिटर्न)!'}
-                      </p>
-                    </div>
-                  ) : (
-                    <div>
-                      <p className="text-xs text-blue-900 font-bold mb-1.5 flex items-center gap-1">
-                        <Layers className="w-3.5 h-3.5 text-blue-600" />
-                        3 लेवल में सटीक प्रति-सदस्य कमाई:
-                      </p>
-                      <div className="grid grid-cols-3 gap-1.5 text-center">
-                        <div className="bg-white p-1.5 rounded-xl border border-blue-100 shadow-xs">
-                          <p className="text-[10px] text-slate-500 font-bold">LEVEL-1</p>
-                          <p className="text-sm font-black text-emerald-600">
-                            ₹{plan.levels?.[0]?.amount}
-                          </p>
-                        </div>
-                        <div className="bg-white p-1.5 rounded-xl border border-blue-100 shadow-xs">
-                          <p className="text-[10px] text-slate-500 font-bold">LEVEL-2</p>
-                          <p className="text-sm font-black text-blue-600">
-                            ₹{plan.levels?.[1]?.amount}
-                          </p>
-                        </div>
-                        <div className="bg-white p-1.5 rounded-xl border border-blue-100 shadow-xs">
-                          <p className="text-[10px] text-slate-500 font-bold">LEVEL-3</p>
-                          <p className="text-sm font-black text-amber-600">
-                            ₹{plan.levels?.[2]?.amount}
-                          </p>
+                  <div className="my-3.5 flex items-baseline gap-1.5">
+                    <span className={`text-3xl sm:text-4xl font-black font-mono tabular-nums ${isFeatured ? 'text-amber-300' : 'text-sky-300'}`}>
+                      ₹{plan.price}
+                    </span>
+                    <span className="text-xs text-slate-400 font-semibold">/ एकमुश्त सर्विस चार्ज</span>
+                  </div>
+
+                  {/* Recessed 3D Earnings Highlight Chamber */}
+                  <div className="p-3.5 recessed-3d rounded-2xl mb-4">
+                    {plan.category === 'normal' ? (
+                      <div>
+                        <p className="text-xs text-slate-300 font-bold">प्रत्येक डाउनलाइन पर कमाई:</p>
+                        <p className="text-2xl font-black text-emerald-400 mt-0.5 font-mono tabular-nums">
+                          ₹{plan.perDownline}{' '}
+                          <span className="text-xs font-sans font-bold text-slate-300">प्रति रेफर</span>
+                        </p>
+                        <p className="text-[11px] text-slate-300 mt-1 font-medium">
+                          {plan.price === 10 && 'सिर्फ ₹10 में सीखें और डाउनलाइन पर ₹3 कमाएं!'}
+                          {plan.price === 50 && 'शानदार ₹20 मार्जिन (40% सीधा मुनाफा)!'}
+                          {plan.price === 100 && 'बंपर ₹55 मार्जिन (55% सीधा भारी रिटर्न)!'}
+                        </p>
+                      </div>
+                    ) : (
+                      <div>
+                        <p className="text-xs text-slate-200 font-bold mb-2 flex items-center gap-1.5">
+                          <Layers className="w-3.5 h-3.5 text-sky-400" />
+                          <span>3 लेवल प्रति-सदस्य कमाई:</span>
+                        </p>
+                        <div className="grid grid-cols-3 gap-2 text-center">
+                          <div className="bg-[#0b1633] p-2 rounded-xl border border-emerald-500/35 shadow-[0_3px_0_#020617]">
+                            <p className="text-[9.5px] text-slate-400 font-bold">Level-1</p>
+                            <p className="text-sm font-black text-emerald-400 font-mono tabular-nums mt-0.5">
+                              ₹{plan.levels?.[0]?.amount}
+                            </p>
+                          </div>
+                          <div className="bg-[#0b1633] p-2 rounded-xl border border-sky-500/35 shadow-[0_3px_0_#020617]">
+                            <p className="text-[9.5px] text-slate-400 font-bold">Level-2</p>
+                            <p className="text-sm font-black text-sky-300 font-mono tabular-nums mt-0.5">
+                              ₹{plan.levels?.[1]?.amount}
+                            </p>
+                          </div>
+                          <div className="bg-[#0b1633] p-2 rounded-xl border border-amber-500/35 shadow-[0_3px_0_#020617]">
+                            <p className="text-[9.5px] text-slate-400 font-bold">Level-3</p>
+                            <p className="text-sm font-black text-amber-300 font-mono tabular-nums mt-0.5">
+                              ₹{plan.levels?.[2]?.amount}
+                            </p>
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  )}
+                    )}
+                  </div>
+
+                  {/* Benefits List */}
+                  <ul className="space-y-2.5 mb-6">
+                    {plan.benefits.map((b, idx) => (
+                      <li key={idx} className="flex items-start gap-2 text-xs font-medium text-slate-200">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                        <span>{b}</span>
+                      </li>
+                    ))}
+                  </ul>
                 </div>
 
-                {/* Benefits List */}
-                <ul className="space-y-2 mb-6">
-                  {plan.benefits.map((b, idx) => (
-                    <li key={idx} className="flex items-start gap-2 text-xs font-medium text-slate-700">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
-                      <span>{b}</span>
-                    </li>
-                  ))}
-                </ul>
+                {/* Tactile 3D Action Button: Guest Join OR Sponsor Assist Join Member */}
+                {currentUser ? (
+                  <button
+                    type="button"
+                    onClick={() => onOpenSponsorJoin?.(plan.id)}
+                    className="btn-3d-emerald w-full py-3 px-4 rounded-xl font-black text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <span className="safe-wrap">अपने स्पॉन्सर ID से नया मेंबर जोड़ें (₹{plan.price})</span>
+                    <ArrowRight className="w-4 h-4 shrink-0" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onSelectPlan(plan.id)}
+                    className={`w-full py-3 px-4 rounded-xl font-black text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer ${
+                      isFeatured ? 'btn-3d-gold' : 'btn-3d-blue'
+                    }`}
+                  >
+                    <span className="safe-wrap">अभी ₹{plan.price} से जॉइन करें</span>
+                    <ArrowRight className="w-4 h-4 shrink-0" />
+                  </button>
+                )}
               </div>
-
-              {/* Action Button: Guest Join OR Sponsor Assist Join Member */}
-              {currentUser ? (
-                <button
-                  type="button"
-                  onClick={() => onOpenSponsorJoin?.(plan.id)}
-                  className={`w-full py-3 px-4 rounded-xl font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition-all active:scale-95 shadow-md ${
-                    isPro || isPlatinum
-                      ? 'bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-700 hover:to-teal-800 text-white shadow-emerald-500/25'
-                      : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-emerald-500/25'
-                  }`}
-                >
-                  <span className="safe-wrap">अपने स्पॉन्सर ID से नया मेंबर जोड़ें (₹{plan.price})</span>
-                  <ArrowRight className="w-4 h-4 shrink-0" />
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => onSelectPlan(plan.id)}
-                  className={`w-full py-3 px-4 rounded-xl font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition-all active:scale-95 shadow-md ${
-                    isPro || isPlatinum
-                      ? 'bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-white shadow-amber-500/25'
-                      : 'bg-blue-600 hover:bg-blue-700 text-white shadow-blue-500/25'
-                  }`}
-                >
-                  <span className="safe-wrap">अभी ₹{plan.price} से जॉइन करें</span>
-                  <ArrowRight className="w-4 h-4 shrink-0" />
-                </button>
-              )}
             </div>
           );
         })}
@@ -370,9 +384,9 @@ export const PlansSection: React.FC<PlansSectionProps> = ({
                   </div>
                 </button>
 
-                {/* Dropdown Popover Menu */}
+                {/* Dropdown Popover Menu (solid opaque backing — zero backdrop-blur over WebGL) */}
                 {isDropdownOpen && (
-                  <div className="absolute right-0 left-0 mt-2 z-50 bg-[#070d22] border-2 border-blue-400/50 rounded-2xl shadow-2xl shadow-black/90 overflow-hidden backdrop-blur-xl animate-in fade-in zoom-in-95 duration-150">
+                  <div className="absolute right-0 left-0 mt-2 z-50 bg-[#070d22] border-2 border-blue-400/60 rounded-2xl shadow-[0_12px_40px_rgba(0,0,0,0.92)] overflow-hidden">
                     {/* Quick Mode Switcher inside Dropdown */}
                     <div className="p-2 bg-slate-900/90 border-b border-blue-500/25 grid grid-cols-2 gap-1.5">
                       <button
@@ -786,12 +800,12 @@ export const PlansSection: React.FC<PlansSectionProps> = ({
                       : `(सीधे ${countL1} डाउनलाइन × ₹${rateL1} = ₹${incomeL1})`}
                   </p>
 
-                  {/* Direct Action Button */}
+                  {/* Tactile 3D Direct Action Button */}
                   {currentUser ? (
                     <button
                       type="button"
                       onClick={() => onOpenSponsorJoin?.(calculatorPlan)}
-                      className="mt-5 w-full py-3.5 px-4 bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-500 hover:from-emerald-400 hover:to-teal-400 text-white font-black text-xs sm:text-sm rounded-2xl shadow-xl shadow-emerald-500/30 active:scale-95 transition-all flex items-center justify-center gap-2 tracking-wide cursor-pointer border border-emerald-300/40"
+                      className="btn-3d-emerald mt-5 w-full py-3.5 px-4 font-black text-xs sm:text-sm rounded-2xl flex items-center justify-center gap-2 tracking-wide cursor-pointer"
                     >
                       <span className="safe-wrap">अपने स्पॉन्सर ID से नया मेंबर जोड़ें (₹{selectedPlanData.price})</span>
                       <ArrowRight className="w-4 h-4 shrink-0" />
@@ -800,7 +814,7 @@ export const PlansSection: React.FC<PlansSectionProps> = ({
                     <button
                       type="button"
                       onClick={() => onSelectPlan(calculatorPlan)}
-                      className="mt-5 w-full py-4 px-5 bg-gradient-to-r from-amber-400 via-orange-500 to-amber-400 hover:from-amber-300 hover:to-orange-400 text-slate-950 font-black text-xs sm:text-sm rounded-2xl shadow-xl shadow-amber-500/30 active:scale-95 transition-all flex items-center justify-center gap-2 uppercase tracking-wider cursor-pointer border border-amber-300/40"
+                      className="btn-3d-gold mt-5 w-full py-4 px-5 font-black text-xs sm:text-sm rounded-2xl flex items-center justify-center gap-2 tracking-wide cursor-pointer"
                     >
                       <span className="safe-wrap">इस प्लान (₹{selectedPlanData.price}) से अभी जुड़ें</span>
                       <ArrowRight className="w-4 h-4 shrink-0" />

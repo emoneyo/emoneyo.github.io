@@ -81,12 +81,15 @@ service cloud.firestore {
           'paymentAddress', 'accountHolderType', 'planId', 'planName', 'planAmount',
           'sponsorId', 'sponsorName', 'bio', 'coverTheme', 'profilePic',
           'personalQrLink', 'avatarFrame', 'verificationStatus', 'rejectionReason',
+          'utrNumber', 'paymentSubmittedAt', 'paymentScreenshot', 'responseId',
+          'statusUpdatedAt', 'isBanned', 'banReason', 'bannedAt',
+          'deviceSummary', 'sourceHost',
           'canShareReferral', 'mustUpdatePassword', 'registeredBySponsor',
           'activeSessionId', 'profileViewsCount',
           'privacyHidePhone', 'privacyHidePayment', 'privacyHideEmail', 'privacyHideSponsor',
           'registrationDate', 'createdAt', 'updatedAt'
         ])
-        && data.memberId is string && data.memberId == docId && isValidId(data.memberId) && data.memberId.size() <= 64
+        && data.memberId is string && data.memberId == docId && isValidId(data.memberId) && data.memberId.size() >= 4 && data.memberId.size() <= 64
         && data.ownerUid is string && isValidId(data.ownerUid)
         && (!('username' in data) || (data.username is string && data.username.size() <= 40))
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
@@ -96,7 +99,7 @@ service cloud.firestore {
         && (!('accountHolderType' in data) || data.accountHolderType in ['self', 'parent'])
         && data.planId is string && data.planId.size() <= 40
         && (!('planName' in data) || (data.planName is string && data.planName.size() <= 120))
-        && data.planAmount is number && data.planAmount >= 0
+        && data.planAmount is number && data.planAmount >= 0 && data.planAmount <= 100000
         && data.sponsorId is string && data.sponsorId.size() <= 64
         && (!('sponsorName' in data) || (data.sponsorName is string && data.sponsorName.size() <= 120))
         && (!('bio' in data) || (data.bio is string && data.bio.size() <= 600))
@@ -106,6 +109,16 @@ service cloud.firestore {
         && (!('avatarFrame' in data) || (data.avatarFrame is string && data.avatarFrame.size() <= 60))
         && data.verificationStatus in ['pending', 'approved', 'rejected']
         && (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 400))
+        && (!('utrNumber' in data) || (data.utrNumber is string && data.utrNumber.size() <= 80))
+        && (!('paymentSubmittedAt' in data) || (data.paymentSubmittedAt is string && data.paymentSubmittedAt.size() <= 64))
+        && (!('paymentScreenshot' in data) || (data.paymentScreenshot is string && data.paymentScreenshot.size() <= 350000))
+        && (!('responseId' in data) || (data.responseId is string && data.responseId.size() <= 128))
+        && (!('statusUpdatedAt' in data) || (data.statusUpdatedAt is string && data.statusUpdatedAt.size() <= 64))
+        && (!('isBanned' in data) || data.isBanned is bool)
+        && (!('banReason' in data) || (data.banReason is string && data.banReason.size() <= 400))
+        && (!('bannedAt' in data) || (data.bannedAt is string && data.bannedAt.size() <= 64))
+        && (!('deviceSummary' in data) || (data.deviceSummary is string && data.deviceSummary.size() <= 400))
+        && (!('sourceHost' in data) || (data.sourceHost is string && data.sourceHost.size() <= 200))
         && data.canShareReferral is bool
         && (!('mustUpdatePassword' in data) || data.mustUpdatePassword is bool)
         && (!('registeredBySponsor' in data) || data.registeredBySponsor is bool)
@@ -154,7 +167,8 @@ service cloud.firestore {
       return data.keys().hasAll(['memberId', 'ownerUid', 'name', 'verificationStatus', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'memberId', 'ownerUid', 'username', 'name', 'planName', 'planAmount',
-          'verificationStatus', 'avatarFrame', 'profilePic', 'bio', 'sponsorId',
+          'verificationStatus', 'canShareReferral', 'isBanned', 'statusUpdatedAt',
+          'avatarFrame', 'profilePic', 'bio', 'sponsorId',
           'createdAt', 'updatedAt'
         ])
         && data.memberId is string && data.memberId == docId && data.memberId.size() <= 64
@@ -164,10 +178,73 @@ service cloud.firestore {
         && (!('planName' in data) || (data.planName is string && data.planName.size() <= 120))
         && (!('planAmount' in data) || (data.planAmount is number && data.planAmount >= 0))
         && data.verificationStatus in ['pending', 'approved', 'rejected']
+        && (!('canShareReferral' in data) || data.canShareReferral is bool)
+        && (!('isBanned' in data) || data.isBanned is bool)
+        && (!('statusUpdatedAt' in data) || (data.statusUpdatedAt is string && data.statusUpdatedAt.size() <= 64))
         && (!('avatarFrame' in data) || (data.avatarFrame is string && data.avatarFrame.size() <= 60))
         && (!('profilePic' in data) || (data.profilePic is string && data.profilePic.size() <= 400000))
         && (!('bio' in data) || (data.bio is string && data.bio.size() <= 600))
         && (!('sponsorId' in data) || (data.sponsorId is string && data.sponsorId.size() <= 64))
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidRegistrationSubmission(data, docId) {
+      return data.keys().hasAll([
+          'responseId', 'memberId', 'submissionType', 'submittedAt',
+          'name', 'email', 'phone', 'sponsorId',
+          'planId', 'planName', 'planAmount', 'paymentAddress',
+          'accountHolderType', 'hasScreenshot',
+          'verificationStatus', 'canShareReferral', 'seenByAdmin',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'responseId', 'memberId', 'submissionType', 'submittedAt',
+          'name', 'username', 'email', 'phone', 'sponsorId', 'sponsorName',
+          'planId', 'planName', 'planAmount', 'paymentAddress',
+          'accountHolderType', 'utrNumber', 'hasScreenshot', 'paymentScreenshot',
+          'profilePic', 'personalQrLink', 'avatarFrame', 'securityQuestion',
+          'deviceSummary', 'sourceHost', 'registeredBySponsor',
+          'verificationStatus', 'rejectionReason', 'canShareReferral',
+          'isBanned', 'banReason', 'bannedAt',
+          'seenByAdmin', 'seenAt', 'statusUpdatedAt', 'submitterUid',
+          'createdAt', 'updatedAt'
+        ])
+        && data.responseId is string && data.responseId == docId && isValidId(data.responseId) && data.responseId.size() >= 4 && data.responseId.size() <= 128
+        && data.memberId is string && isValidId(data.memberId) && data.memberId.size() >= 4 && data.memberId.size() <= 64
+        && data.submissionType in ['registration', 'sponsor_join', 'payment_utr', 'cloud_sync']
+        && data.submittedAt is string && data.submittedAt.size() >= 8 && data.submittedAt.size() <= 64
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && (!('username' in data) || (data.username is string && data.username.size() <= 40))
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.phone is string && data.phone.size() >= 6 && data.phone.size() <= 30
+        && data.sponsorId is string && data.sponsorId.size() >= 2 && data.sponsorId.size() <= 64
+        && (!('sponsorName' in data) || (data.sponsorName is string && data.sponsorName.size() <= 120))
+        && data.planId is string && data.planId.size() >= 2 && data.planId.size() <= 40
+        && data.planName is string && data.planName.size() >= 2 && data.planName.size() <= 120
+        && data.planAmount is number && data.planAmount >= 0 && data.planAmount <= 100000
+        && data.paymentAddress is string && data.paymentAddress.size() >= 2 && data.paymentAddress.size() <= 160
+        && data.accountHolderType in ['self', 'parent']
+        && (!('utrNumber' in data) || (data.utrNumber is string && data.utrNumber.size() <= 80))
+        && data.hasScreenshot is bool
+        && (!('paymentScreenshot' in data) || (data.paymentScreenshot is string && data.paymentScreenshot.size() <= 350000))
+        && (!('profilePic' in data) || (data.profilePic is string && data.profilePic.size() <= 180000))
+        && (!('personalQrLink' in data) || (data.personalQrLink is string && data.personalQrLink.size() <= 500))
+        && (!('avatarFrame' in data) || (data.avatarFrame is string && data.avatarFrame.size() <= 60))
+        && (!('securityQuestion' in data) || (data.securityQuestion is string && data.securityQuestion.size() <= 200))
+        && (!('deviceSummary' in data) || (data.deviceSummary is string && data.deviceSummary.size() <= 400))
+        && (!('sourceHost' in data) || (data.sourceHost is string && data.sourceHost.size() <= 200))
+        && (!('registeredBySponsor' in data) || data.registeredBySponsor is bool)
+        && data.verificationStatus in ['pending', 'approved', 'rejected']
+        && (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 400))
+        && data.canShareReferral is bool
+        && (!('isBanned' in data) || data.isBanned is bool)
+        && (!('banReason' in data) || (data.banReason is string && data.banReason.size() <= 400))
+        && (!('bannedAt' in data) || (data.bannedAt is string && data.bannedAt.size() <= 64))
+        && data.seenByAdmin is bool
+        && (!('seenAt' in data) || (data.seenAt is string && data.seenAt.size() <= 64))
+        && (!('statusUpdatedAt' in data) || (data.statusUpdatedAt is string && data.statusUpdatedAt.size() <= 64))
+        && (!('submitterUid' in data) || (data.submitterUid is string && isValidId(data.submitterUid)))
         && data.createdAt is timestamp
         && data.updatedAt == request.time;
     }
@@ -265,6 +342,47 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // Write-Only Cross-Device Registration Form Drop-Box (Admin-Only Read/List/Update, Zero-Delete)
+    match /registrationInbox/{responseId} {
+      allow get: if isValidId(responseId) && isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isValidId(responseId)
+        && isValidRegistrationSubmission(incoming(), responseId)
+        && incoming().createdAt == request.time
+        && (
+          isAdmin() ||
+          (
+            incoming().verificationStatus == 'pending' &&
+            incoming().canShareReferral == false &&
+            incoming().seenByAdmin == false &&
+            (!('isBanned' in incoming()) || incoming().isBanned == false) &&
+            !('rejectionReason' in incoming()) &&
+            !('banReason' in incoming()) &&
+            !('bannedAt' in incoming()) &&
+            !('seenAt' in incoming()) &&
+            !('statusUpdatedAt' in incoming()) &&
+            (!('submitterUid' in incoming()) || (isVerifiedUser() && incoming().submitterUid == request.auth.uid))
+          )
+        );
+
+      allow update: if isValidId(responseId)
+        && isAdmin()
+        && isValidRegistrationSubmission(incoming(), responseId)
+        && incoming().responseId == existing().responseId
+        && incoming().memberId == existing().memberId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'verificationStatus', 'rejectionReason', 'canShareReferral',
+          'isBanned', 'banReason', 'bannedAt',
+          'seenByAdmin', 'seenAt', 'statusUpdatedAt', 'utrNumber',
+          'paymentScreenshot', 'hasScreenshot', 'updatedAt'
+        ]);
+
+      // Strict Zero-Delete Guarantee: Registration forms can NEVER be deleted
+      allow delete: if false;
+    }
+
     // Durable Member Accounts (Non-deletable!)
     match /members/{memberId} {
       allow get: if isValidId(memberId) && (
@@ -280,7 +398,8 @@ service cloud.firestore {
           (
             incoming().ownerUid == request.auth.uid &&
             incoming().verificationStatus == 'pending' &&
-            incoming().canShareReferral == false
+            incoming().canShareReferral == false &&
+            (!('isBanned' in incoming()) || incoming().isBanned == false)
           )
         );
 
@@ -294,6 +413,7 @@ service cloud.firestore {
             incoming().ownerUid == existing().ownerUid &&
             incoming().verificationStatus == existing().verificationStatus &&
             incoming().canShareReferral == existing().canShareReferral &&
+            (!('isBanned' in incoming()) || (('isBanned' in existing()) && incoming().isBanned == existing().isBanned)) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'username', 'name', 'email', 'phone', 'paymentAddress',
               'bio', 'coverTheme', 'profilePic', 'personalQrLink', 'avatarFrame',
@@ -348,7 +468,7 @@ service cloud.firestore {
       }
     }
 
-    // Non-PII Public Member Profiles
+    // Non-PII Public Member Profiles (Sponsor card & live verified/banned status check)
     match /publicProfiles/{memberId} {
       allow get: if isValidId(memberId);
       allow list: if isAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
@@ -359,7 +479,9 @@ service cloud.firestore {
           isAdmin() ||
           (
             incoming().ownerUid == request.auth.uid &&
-            incoming().verificationStatus == 'pending'
+            incoming().verificationStatus == 'pending' &&
+            (!('canShareReferral' in incoming()) || incoming().canShareReferral == false) &&
+            (!('isBanned' in incoming()) || incoming().isBanned == false)
           )
         );
 

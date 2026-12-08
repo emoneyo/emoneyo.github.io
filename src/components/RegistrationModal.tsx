@@ -19,8 +19,6 @@ import {
   FileCheck2,
   ArrowRight,
   CloudCheck,
-  CloudOff,
-  Share2,
 } from 'lucide-react';
 import { PlanService, User, AvatarFrameType } from '../types';
 import { AvatarCropper } from './AvatarCropper';
@@ -30,7 +28,6 @@ import {
   api,
   normalizePhone,
   isValidTenDigitPhone,
-  encodeSingleUserSyncCode,
 } from '../services/api';
 import { readFileAsCompressedDataUrl } from '../utils/imageCompress';
 
@@ -108,7 +105,6 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
   // Post-submit Google-Form-style confirmation receipt
   const [submittedReceipt, setSubmittedReceipt] = useState<SubmittedReceiptState | null>(null);
   const [copiedReceipt, setCopiedReceipt] = useState<boolean>(false);
-  const [copiedSyncCode, setCopiedSyncCode] = useState<boolean>(false);
   const [copiedMemberId, setCopiedMemberId] = useState<boolean>(false);
 
   // Selected plan object
@@ -568,7 +564,7 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
 
   const handleCopyFullReceipt = () => {
     if (!submittedReceipt) return;
-    const { user, responseId, submittedAt, deliveryStatus } = submittedReceipt;
+    const { user, responseId, submittedAt } = submittedReceipt;
     const lines = [
       'EmoneyO Registration Response Receipt',
       `Response ID: ${responseId}`,
@@ -580,7 +576,7 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
       `Plan: ${user.planName} — ₹${user.planAmount}`,
       `UTR: ${user.utrNumber || 'Screenshot Attached'}`,
       `Submitted: ${new Date(submittedAt).toLocaleString('hi-IN')}`,
-      `Sync: ${deliveryStatus === 'server_synced' ? 'Live Server Synced & Admin Alerted' : 'Local Saved (Sync Code Ready)'}`,
+      'Status: Pending Admin Verification',
     ];
     void copyTextSafely(lines.join('\n'), () => {
       setCopiedReceipt(true);
@@ -588,20 +584,11 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
     });
   };
 
-  const handleCopySyncCode = () => {
-    if (!submittedReceipt) return;
-    const code = encodeSingleUserSyncCode(submittedReceipt.user);
-    void copyTextSafely(code, () => {
-      setCopiedSyncCode(true);
-      setTimeout(() => setCopiedSyncCode(false), 2500);
-    });
-  };
-
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-4 bg-slate-900/75 backdrop-blur-xs overflow-y-auto">
-      <div className="bg-slate-50 rounded-none sm:rounded-2xl shadow-2xl max-w-xl w-full h-[100dvh] sm:h-auto sm:my-auto overflow-hidden flex flex-col border-0 sm:border border-slate-200 border-t-4 border-t-blue-600 animate-in fade-in duration-200 sm:max-h-[92dvh]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-4 bg-slate-950/85 overflow-y-auto">
+      <div className="bg-slate-50 text-slate-900 rounded-none sm:rounded-2xl shadow-2xl max-w-xl w-full h-[100dvh] sm:h-auto sm:my-auto overflow-hidden flex flex-col border-0 sm:border border-slate-200 border-t-4 border-t-blue-600 animate-in fade-in duration-200 sm:max-h-[92dvh]">
         {/* Crisp Google-Form-Style Header */}
         <div className="bg-white px-3.5 sm:px-5 py-3 sm:py-4 border-b border-slate-200 flex items-start justify-between gap-2.5 sm:gap-3 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
@@ -646,47 +633,22 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
                 </div>
               </div>
 
-              {/* Delivery status banner */}
-              {submittedReceipt.deliveryStatus === 'server_synced' ? (
-                <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl flex items-start gap-2.5 text-emerald-900 text-xs">
-                  <CloudCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                  <div>
-                    <p className="font-bold">लाइव सर्वर में सेव व एडमिन को तुरंत अलर्ट भेजा गया</p>
-                    <p className="text-emerald-800/90 mt-0.5">
-                      अब आप अपने Member ID, मोबाइल नंबर या ईमेल से किसी भी डिवाइस पर लॉगिन कर सकते हैं।
-                    </p>
-                  </div>
+              {/* Clean Confirmation Banner (no internal sync codes or backend telemetry) */}
+              <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl flex items-start gap-2.5 text-emerald-900 text-xs">
+                <CloudCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-bold">
+                    {submittedReceipt.deliveryStatus === 'server_synced'
+                      ? 'रजिस्ट्रेशन सफलतापूर्वक दर्ज व एडमिन वेरिफिकेशन हेतु भेजा गया'
+                      : 'रजिस्ट्रेशन विवरण सुरक्षित रूप से दर्ज कर लिया गया है'}
+                  </p>
+                  <p className="text-emerald-800/90 mt-0.5">
+                    {submittedReceipt.deliveryStatus === 'server_synced'
+                      ? 'अब आप अपने Member ID, मोबाइल नंबर या ईमेल से लॉगिन कर सकते हैं।'
+                      : 'कृपया अपना Member ID और Response ID सुरक्षित रखें। सत्यापन के बाद आपका अकाउंट सक्रिय हो जाएगा।'}
+                  </p>
                 </div>
-              ) : (
-                <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl space-y-2.5 text-amber-950 text-xs">
-                  <div className="flex items-start gap-2.5">
-                    <CloudOff className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-                    <div>
-                      <p className="font-bold">इस डिवाइस में सेव — लाइव सर्वर अभी कनेक्ट नहीं है</p>
-                      <p className="text-amber-900/90 mt-0.5">
-                        एडमिन को तुरंत अपना विवरण व पेमेंट स्क्रीनशॉट भेजने के लिए नीचे से Sync Code कॉपी करें और WhatsApp/Telegram पर भेजें।
-                      </p>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleCopySyncCode}
-                    className="w-full py-2 px-3 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
-                  >
-                    {copiedSyncCode ? (
-                      <>
-                        <Check className="w-3.5 h-3.5" />
-                        <span>Sync Code कॉपी हो गया — अब एडमिन को भेजें</span>
-                      </>
-                    ) : (
-                      <>
-                        <Share2 className="w-3.5 h-3.5" />
-                        <span>1-Click Copy Sync Code (एडमिन को भेजें)</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-              )}
+              </div>
 
               {/* Key IDs & Summary Table */}
               <div className="border border-slate-200 rounded-xl divide-y divide-slate-100 text-xs">

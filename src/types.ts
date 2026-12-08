@@ -86,6 +86,9 @@ export interface User {
   verificationStatus: 'pending' | 'approved' | 'rejected';
   statusUpdatedAt?: string;
   rejectionReason?: string;
+  isBanned?: boolean;
+  bannedAt?: string;
+  banReason?: string;
   canShareReferral: boolean;
   registrationDate: string;
   securityQuestion?: string;

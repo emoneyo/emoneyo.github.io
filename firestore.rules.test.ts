@@ -16,4 +16,8 @@ export const DIRTY_DOZEN_SECURITY_CASES = [
   { name: '10_owner_uid_mutation_blocked', expected: 'PERMISSION_DENIED' },
   { name: '11_client_backdated_timestamp_blocked', expected: 'PERMISSION_DENIED' },
   { name: '12_non_admin_config_write_blocked', expected: 'PERMISSION_DENIED' },
+  { name: '13_non_admin_registration_inbox_read_or_list_blocked', expected: 'PERMISSION_DENIED' },
+  { name: '14_registration_inbox_password_ghost_field_blocked', expected: 'PERMISSION_DENIED' },
+  { name: '15_registration_inbox_self_approve_or_seen_spoof_blocked', expected: 'PERMISSION_DENIED' },
+  { name: '16_registration_inbox_non_admin_update_or_delete_blocked', expected: 'PERMISSION_DENIED' },
 ] as const;

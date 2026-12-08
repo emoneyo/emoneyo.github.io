@@ -106,8 +106,8 @@ export const LegalCompanyModal: React.FC<LegalCompanyModalProps> = ({
   ];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-4 bg-slate-950/85 backdrop-blur-xs overflow-y-auto animate-in fade-in duration-200">
-      <div className="bg-white rounded-none sm:rounded-3xl shadow-2xl max-w-4xl w-full h-[100dvh] sm:h-auto sm:my-auto overflow-hidden flex flex-col border-0 sm:border border-slate-200 sm:max-h-[92dvh]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-4 bg-slate-950/88 overflow-y-auto animate-in fade-in duration-200">
+      <div className="bg-white text-slate-900 rounded-none sm:rounded-3xl shadow-2xl max-w-4xl w-full h-[100dvh] sm:h-auto sm:my-auto overflow-hidden flex flex-col border-0 sm:border border-slate-200 sm:max-h-[92dvh]">
         {/* Modal Top Header with EmoneyO Rainbow Logo */}
         <div className="bg-gradient-to-r from-slate-900 via-blue-950 to-slate-900 px-3.5 sm:px-6 py-3 sm:py-3.5 text-white flex items-center justify-between gap-2 shrink-0 border-b border-white/10">
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
