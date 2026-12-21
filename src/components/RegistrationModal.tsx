@@ -430,10 +430,10 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
       const devType = isMobile ? 'mobile' : 'desktop';
       const devName = isMobile ? `${osName} Phone` : `${osName} Desktop`;
 
-      let devId = localStorage.getItem('emo_device_id');
+      let devId = sessionStorage.getItem('emo_device_id');
       if (!devId) {
         devId = `dev-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-        localStorage.setItem('emo_device_id', devId);
+        sessionStorage.setItem('emo_device_id', devId);
       }
 
       const deviceInfo = {

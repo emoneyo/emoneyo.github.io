@@ -7,6 +7,7 @@ import {
   LayoutDashboard,
   MessageSquare,
   Send,
+  LogIn,
   Sliders,
 } from 'lucide-react';
 import { User } from '../types';
@@ -125,24 +126,35 @@ export const FooterNav: React.FC<FooterNavProps> = ({
             </button>
           )}
 
-          {/* 5. Dashboard (if logged in) or Control (if guest) */}
+          {/* 5. Dashboard (or Control if delegated) when logged in; Login when guest (ZERO public Control button) */}
           {user ? (
+            user.canAccessControl ? (
+              <button
+                type="button"
+                onClick={onOpenAdmin}
+                className="flex flex-col items-center justify-center text-rose-300 hover:text-rose-200 active:translate-y-0.5 transition-all py-1 px-1.5 min-w-0 cursor-pointer"
+              >
+                <Sliders className="w-4 h-4 sm:w-5 sm:h-5 text-rose-400" />
+                <span className="text-[9px] sm:text-[10px] font-black mt-0.5 truncate whitespace-nowrap">कंट्रोल</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onOpenDashboard}
+                className="flex flex-col items-center justify-center text-slate-200 hover:text-amber-300 active:translate-y-0.5 transition-all py-1 px-1.5 min-w-0 cursor-pointer"
+              >
+                <LayoutDashboard className="w-4 h-4 sm:w-5 sm:h-5 text-sky-400" />
+                <span className="text-[9px] sm:text-[10px] font-bold mt-0.5 truncate whitespace-nowrap">डैशबोर्ड</span>
+              </button>
+            )
+          ) : (
             <button
               type="button"
               onClick={onOpenDashboard}
               className="flex flex-col items-center justify-center text-slate-200 hover:text-amber-300 active:translate-y-0.5 transition-all py-1 px-1.5 min-w-0 cursor-pointer"
             >
-              <LayoutDashboard className="w-4 h-4 sm:w-5 sm:h-5 text-sky-400" />
-              <span className="text-[9px] sm:text-[10px] font-bold mt-0.5 truncate whitespace-nowrap">डैशबोर्ड</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={onOpenAdmin}
-              className="flex flex-col items-center justify-center text-rose-300 hover:text-rose-200 active:translate-y-0.5 transition-all py-1 px-1.5 min-w-0 cursor-pointer"
-            >
-              <Sliders className="w-4 h-4 sm:w-5 sm:h-5 text-rose-400" />
-              <span className="text-[9px] sm:text-[10px] font-black mt-0.5 truncate whitespace-nowrap">कंट्रोल</span>
+              <LogIn className="w-4 h-4 sm:w-5 sm:h-5 text-sky-400" />
+              <span className="text-[9px] sm:text-[10px] font-bold mt-0.5 truncate whitespace-nowrap">लॉगिन</span>
             </button>
           )}
         </div>

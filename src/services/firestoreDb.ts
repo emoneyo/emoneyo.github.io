@@ -13,12 +13,9 @@ import {
   type Timestamp,
 } from 'firebase/firestore';
 import {
-  auth,
   buildFirestoreErrorInfo,
   db,
-  handleFirestoreError,
   isQuotaExceededError,
-  isVerifiedAdminAuthUser,
   OperationType,
 } from '../firebase';
 import type { FormResponseRecord, User } from '../types';
@@ -216,13 +213,6 @@ export async function submitRegistrationToCloud(
 
     if (typeof input.registeredBySponsor === 'boolean') {
       payload.registeredBySponsor = input.registeredBySponsor;
-    }
-
-    if (auth.currentUser?.uid && auth.currentUser.emailVerified) {
-      const uid = clipStr(auth.currentUser.uid, 128);
-      if (/^[a-zA-Z0-9_\-]+$/.test(uid)) {
-        payload.submitterUid = uid;
-      }
     }
 
     await setDoc(doc(db, 'registrationInbox', safeResponseId), payload);
@@ -452,7 +442,10 @@ export function subscribeAdminRegistrationInbox(
   onData: (items: CloudInboxDoc[], newlyAdded: CloudInboxDoc[]) => void,
   onError?: (errMessage: string, quotaExceeded: boolean) => void
 ): () => void {
-  if (!isVerifiedAdminAuthUser()) return () => {};
+  // Google Sign-In removed: Admin Panel syncs automatically via live central Express server
+  void onData;
+  void onError;
+  return () => {};
   const path = 'registrationInbox';
   let isFirstSnapshot = true;
   const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(200));
@@ -487,7 +480,10 @@ export function subscribeAdminMembers(
   onData: (members: User[]) => void,
   onError?: (errMessage: string, quotaExceeded: boolean) => void
 ): () => void {
-  if (!isVerifiedAdminAuthUser()) return () => {};
+  // Google Sign-In removed: Admin Panel syncs automatically via live central Express server
+  void onData;
+  void onError;
+  return () => {};
   const path = 'members';
   const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(250));
 
@@ -516,143 +512,17 @@ export async function adminSyncMemberToCloud(
   user: User,
   extras?: { deviceSummary?: string; sourceHost?: string }
 ): Promise<{ success: boolean; error?: string }> {
-  if (!isVerifiedAdminAuthUser() || !auth.currentUser?.uid) {
-    return { success: false, error: 'Admin Google session not active.' };
-  }
-  const safeMemberId = sanitizeDocId(user.memberId.toUpperCase(), 'EMO', 64);
-  const memberPath = `members/${safeMemberId}`;
-  const publicPath = `publicProfiles/${safeMemberId}`;
-  const adminUid = auth.currentUser.uid;
-
-  try {
-    const memberRef = doc(db, 'members', safeMemberId);
-    const existingSnap = await getDoc(memberRef);
-    const existingData = existingSnap.exists() ? (existingSnap.data() as Record<string, any>) : null;
-
-    const compactAvatar = await compactDataUrlForFirestore(user.profilePic, 165000, 420);
-    const compactShot = await compactDataUrlForFirestore(user.paymentScreenshot, 330000, 960);
-
-    const status: 'pending' | 'approved' | 'rejected' =
-      user.verificationStatus === 'approved' || user.verificationStatus === 'rejected'
-        ? user.verificationStatus
-        : 'pending';
-
-    const memberPayload: Record<string, unknown> = {
-      memberId: safeMemberId,
-      ownerUid: existingData?.ownerUid || adminUid,
-      name: clipStr(user.name, 120, 'EmoneyO Member'),
-      email: clipStr(user.email, 160, 'member@emoneyo.local'),
-      phone: clipStr(user.phone, 30, '0000000000'),
-      planId: clipStr(user.planId, 40, 'normal_10'),
-      planAmount: Math.max(0, Math.min(100000, Number(user.planAmount) || 0)),
-      sponsorId: clipStr((user.sponsorId || 'EMO10ADMIN01').toUpperCase(), 64, 'EMO10ADMIN01'),
-      verificationStatus: status,
-      canShareReferral: status === 'approved',
-      isBanned: Boolean(user.isBanned),
-      privacyHidePhone: Boolean(user.privacySettings?.hidePhone),
-      privacyHidePayment: Boolean(user.privacySettings?.hidePayment),
-      privacyHideEmail: Boolean(user.privacySettings?.hideEmail),
-      privacyHideSponsor: Boolean(user.privacySettings?.hideSponsor),
-      registrationDate: clipStr(user.registrationDate, 64, new Date().toISOString()),
-      createdAt: existingData?.createdAt || serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
-
-    const optStr = (key: string, val: unknown, max: number) => {
-      const s = clipStr(val, max);
-      if (s) memberPayload[key] = s;
-    };
-
-    optStr('username', user.username, 40);
-    optStr('paymentAddress', user.paymentAddress, 160);
-    memberPayload.accountHolderType = user.accountHolderType === 'parent' ? 'parent' : 'self';
-    optStr('planName', user.planName, 120);
-    optStr('sponsorName', user.sponsorName, 120);
-    optStr('bio', user.bio, 600);
-    optStr('coverTheme', user.coverTheme, 120);
-    if (compactAvatar) memberPayload.profilePic = compactAvatar;
-    else if (existingData?.profilePic) memberPayload.profilePic = existingData.profilePic;
-    optStr('personalQrLink', user.personalQrLink, 500);
-    optStr('avatarFrame', user.avatarFrame, 60);
-    if (status === 'rejected') {
-      optStr('rejectionReason', user.rejectionReason, 400);
-    }
-    optStr('utrNumber', user.utrNumber || existingData?.utrNumber, 80);
-    optStr('paymentSubmittedAt', user.paymentSubmittedAt || existingData?.paymentSubmittedAt, 64);
-    if (compactShot) memberPayload.paymentScreenshot = compactShot;
-    else if (existingData?.paymentScreenshot) memberPayload.paymentScreenshot = existingData.paymentScreenshot;
-    optStr('responseId', user.responseId || existingData?.responseId, 128);
-    optStr('statusUpdatedAt', user.statusUpdatedAt || new Date().toISOString(), 64);
-    if (user.isBanned) {
-      optStr('banReason', user.banReason, 400);
-      optStr('bannedAt', user.bannedAt || new Date().toISOString(), 64);
-    }
-    optStr(
-      'deviceSummary',
-      extras?.deviceSummary || user.activeDevices?.[0]?.deviceName || existingData?.deviceSummary,
-      400
-    );
-    optStr('sourceHost', extras?.sourceHost || existingData?.sourceHost, 200);
-    if (typeof user.mustUpdatePassword === 'boolean') {
-      memberPayload.mustUpdatePassword = user.mustUpdatePassword;
-    }
-    if (typeof user.registeredBySponsor === 'boolean') {
-      memberPayload.registeredBySponsor = user.registeredBySponsor;
-    }
-    if (typeof user.profileViewsCount === 'number' && user.profileViewsCount >= 0) {
-      memberPayload.profileViewsCount = user.profileViewsCount;
-    }
-
-    await setDoc(memberRef, memberPayload);
-
-    // Non-PII public profile mirror (zero email/phone/UPI stored here)
-    const pubRef = doc(db, 'publicProfiles', safeMemberId);
-    const pubSnap = await getDoc(pubRef);
-    const pubExisting = pubSnap.exists() ? (pubSnap.data() as Record<string, any>) : null;
-    const pubPayload: Record<string, unknown> = {
-      memberId: safeMemberId,
-      ownerUid: pubExisting?.ownerUid || existingData?.ownerUid || adminUid,
-      name: clipStr(user.name, 120, 'EmoneyO Member'),
-      verificationStatus: status,
-      canShareReferral: status === 'approved',
-      isBanned: Boolean(user.isBanned),
-      statusUpdatedAt: clipStr(user.statusUpdatedAt, 64, new Date().toISOString()),
-      createdAt: pubExisting?.createdAt || serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
-    const pubUsername = clipStr(user.username, 40);
-    if (pubUsername) pubPayload.username = pubUsername;
-    const pubPlanName = clipStr(user.planName, 120);
-    if (pubPlanName) pubPayload.planName = pubPlanName;
-    pubPayload.planAmount = Math.max(0, Math.min(100000, Number(user.planAmount) || 0));
-    const pubFrame = clipStr(user.avatarFrame, 60);
-    if (pubFrame) pubPayload.avatarFrame = pubFrame;
-    if (compactAvatar) pubPayload.profilePic = compactAvatar;
-    else if (pubExisting?.profilePic) pubPayload.profilePic = pubExisting.profilePic;
-    const pubBio = clipStr(user.bio, 600);
-    if (pubBio) pubPayload.bio = pubBio;
-    const pubSponsor = clipStr((user.sponsorId || 'EMO10ADMIN01').toUpperCase(), 64);
-    if (pubSponsor) pubPayload.sponsorId = pubSponsor;
-
-    try {
-      await setDoc(pubRef, pubPayload);
-    } catch (pubErr) {
-      handleFirestoreError(pubErr, OperationType.WRITE, publicPath);
-    }
-
-    return { success: true };
-  } catch (err) {
-    const info = buildFirestoreErrorInfo(err, OperationType.WRITE, memberPath);
-    console.error('Firestore Error: ', JSON.stringify(info));
-    return { success: false, error: info.error };
-  }
+  void user;
+  void extras;
+  return { success: false, error: 'Google sign-in disabled; using central server database.' };
 }
 
 /**
  * Marks a registrationInbox document as seen by the Admin.
  */
 export async function adminMarkResponseSeenInCloud(responseId: string): Promise<void> {
-  if (!isVerifiedAdminAuthUser()) return;
+  void responseId;
+  return;
   const safeId = sanitizeDocId(responseId, 'RSP', 120);
   const path = `registrationInbox/${safeId}`;
   try {
@@ -680,7 +550,9 @@ export async function adminPersistDecisionToCloud(
   user: User,
   matchingResponseIds: string[] = []
 ): Promise<void> {
-  if (!isVerifiedAdminAuthUser()) return;
+  void user;
+  void matchingResponseIds;
+  return;
   await adminSyncMemberToCloud(user);
 
   const nowIso = new Date().toISOString();
@@ -742,7 +614,8 @@ export async function adminPersistDecisionToCloud(
 export async function adminBackfillUsersToCloud(
   users: User[]
 ): Promise<{ synced: number; skipped: number; failed: number }> {
-  if (!isVerifiedAdminAuthUser()) return { synced: 0, skipped: 0, failed: 0 };
+  void users;
+  return { synced: 0, skipped: 0, failed: 0 };
   let synced = 0;
   let skipped = 0;
   let failed = 0;

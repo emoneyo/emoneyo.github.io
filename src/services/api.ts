@@ -73,7 +73,7 @@ function mergePublicCloudStatus(user: User, cloudPub: Awaited<ReturnType<typeof 
 
 // Default EmoneyO Settings
 const defaultSettings: SystemSettings = {
-  helplineEmail: 'newuserhelpline@gmail.com',
+  helplineEmail: 'In-App Support Desk',
   telegramChannel: 'https://t.me/NEWUSERHELPLINE',
   showWhatsApp: false,
   whatsAppNumber: '8877490845',
@@ -173,7 +173,7 @@ const defaultSettings: SystemSettings = {
       name: 'विकास कुमार (Vikas Kumar)',
       role: 'संस्थापक एवं मुख्य कार्यकारी (Founder & CEO)',
       bio: 'डिजिटल नेटवर्किंग, फिनटेक समाधान एवं कम्यूनिटी बिल्डिंग में 5+ वर्षों का अनुभव।',
-      contact: 'newuserhelpline@gmail.com',
+      contact: 'आधिकारिक इन-ऐप सपोर्ट डेस्क',
       dp: './emoneyo-logo.png',
     },
     support: {
@@ -191,7 +191,7 @@ const defaultAdminUser: User = {
   memberId: 'EMO10ADMIN01',
   username: 'vikas_admin',
   name: 'Vikas Kumar (Founder)',
-  email: 'newuserhelpline@gmail.com',
+  email: 'official-desk@internal',
   phone: '8877490845',
   bio: 'Founder & Managing Head at EmoneyO (EARN MONEY ONLINE). Help & Official Updates via IOIS CHAT & HELP.',
   paymentAddress: '8877490845@spicepay',
@@ -227,7 +227,7 @@ const defaultAdminUser: User = {
   editHistory: [],
   originalRegistration: {
     name: 'Vikas Kumar (Founder)',
-    email: 'newuserhelpline@gmail.com',
+    email: 'official-desk@internal',
     phone: '8877490845',
     paymentAddress: '8877490845@spicepay',
     planId: 'fast_1000',
@@ -236,7 +236,20 @@ const defaultAdminUser: User = {
   },
 };
 
-// Client-side LocalStorage DB fallback for static hosting
+// In-memory runtime cache only (localStorage database system disabled — central Express server is source of truth)
+const _memStoreMap = new Map<string, string>();
+const runtimeCache = {
+  getItem(key: string): string | null {
+    return _memStoreMap.has(key) ? (_memStoreMap.get(key) as string) : null;
+  },
+  setItem(key: string, value: string): void {
+    _memStoreMap.set(key, String(value));
+  },
+  removeItem(key: string): void {
+    _memStoreMap.delete(key);
+  },
+};
+
 const STORAGE_KEYS = {
   USERS: 'emo_db_users_v2',
   SETTINGS: 'emo_db_settings_v2',
@@ -272,10 +285,10 @@ export interface SecureRegistrationDraft {
 
 function getOrCreateDraftId(): string {
   try {
-    let id = localStorage.getItem(STORAGE_KEYS.SECURE_DRAFT_ID);
+    let id = runtimeCache.getItem(STORAGE_KEYS.SECURE_DRAFT_ID);
     if (!id) {
       id = `draft-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      localStorage.setItem(STORAGE_KEYS.SECURE_DRAFT_ID, id);
+      runtimeCache.setItem(STORAGE_KEYS.SECURE_DRAFT_ID, id);
     }
     return id;
   } catch {
@@ -285,7 +298,7 @@ function getOrCreateDraftId(): string {
 
 function computeDraftIntegritySignature(payloadStr: string): string {
   const deviceKey =
-    (typeof localStorage !== 'undefined' && localStorage.getItem('emo_device_id')) || 'emo-vault-key';
+    (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('emo_device_id')) || 'emo-vault-key';
   let h1 = 0x811c9dc5;
   const combined = `${deviceKey}|${payloadStr}`;
   for (let i = 0; i < combined.length; i++) {
@@ -408,7 +421,7 @@ function generateLocalResponseId(existing: FormResponseRecord[]): string {
 
 function getLocalResponses(): FormResponseRecord[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.RESPONSES);
+    const raw = runtimeCache.getItem(STORAGE_KEYS.RESPONSES);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
@@ -439,7 +452,7 @@ function saveLocalResponses(list: FormResponseRecord[], notify = true): void {
     (a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime()
   );
   try {
-    localStorage.setItem(STORAGE_KEYS.RESPONSES, JSON.stringify(sorted));
+    runtimeCache.setItem(STORAGE_KEYS.RESPONSES, JSON.stringify(sorted));
   } catch {
     // Strip heavy base64 screenshots from responses cache on quota pressure (users store keeps them)
     try {
@@ -448,7 +461,7 @@ function saveLocalResponses(list: FormResponseRecord[], notify = true): void {
         hasScreenshot: Boolean(r.hasScreenshot || r.paymentScreenshot),
         paymentScreenshot: undefined,
       }));
-      localStorage.setItem(STORAGE_KEYS.RESPONSES, JSON.stringify(compact));
+      runtimeCache.setItem(STORAGE_KEYS.RESPONSES, JSON.stringify(compact));
     } catch {
       // ignore
     }
@@ -571,7 +584,7 @@ function syncVerificationToLocalResponses(
 
 function getLocalAuditLogs(): AuditLogEntry[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.AUDIT_LOGS);
+    const raw = runtimeCache.getItem(STORAGE_KEYS.AUDIT_LOGS);
     return raw ? JSON.parse(raw) : [];
   } catch {
     return [];
@@ -583,7 +596,7 @@ function saveAuditEntryLocally(entry: AuditLogEntry) {
     const logs = getLocalAuditLogs();
     if (!logs.some((l) => l.id === entry.id)) {
       logs.unshift(entry);
-      localStorage.setItem(STORAGE_KEYS.AUDIT_LOGS, JSON.stringify(logs.slice(0, 400)));
+      runtimeCache.setItem(STORAGE_KEYS.AUDIT_LOGS, JSON.stringify(logs.slice(0, 400)));
       notifyCrossTabSync('audit');
     }
   } catch {
@@ -593,7 +606,7 @@ function saveAuditEntryLocally(entry: AuditLogEntry) {
 
 function readIncompleteRegs(): IncompleteRegistrationRecord[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.INCOMPLETE_REGS);
+    const raw = runtimeCache.getItem(STORAGE_KEYS.INCOMPLETE_REGS);
     return raw ? JSON.parse(raw) : [];
   } catch {
     return [];
@@ -603,9 +616,9 @@ function readIncompleteRegs(): IncompleteRegistrationRecord[] {
 function writeIncompleteRegs(items: IncompleteRegistrationRecord[]) {
   try {
     if (items.length === 0) {
-      localStorage.removeItem(STORAGE_KEYS.INCOMPLETE_REGS);
+      runtimeCache.removeItem(STORAGE_KEYS.INCOMPLETE_REGS);
     } else {
-      localStorage.setItem(STORAGE_KEYS.INCOMPLETE_REGS, JSON.stringify(items.slice(0, 20)));
+      runtimeCache.setItem(STORAGE_KEYS.INCOMPLETE_REGS, JSON.stringify(items.slice(0, 20)));
     }
   } catch {
     // ignore
@@ -628,10 +641,10 @@ function removeIncompleteReg(tempIdOrMemberId: string) {
 
 function getLocalUsers(): User[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.USERS);
+    const raw = runtimeCache.getItem(STORAGE_KEYS.USERS);
     if (!raw) {
       const init = [defaultAdminUser];
-      localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(init));
+      runtimeCache.setItem(STORAGE_KEYS.USERS, JSON.stringify(init));
       return init;
     }
     return JSON.parse(raw);
@@ -642,12 +655,12 @@ function getLocalUsers(): User[] {
 
 function saveLocalUsers(users: User[], protectMemberId?: string) {
   try {
-    localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(users));
+    runtimeCache.setItem(STORAGE_KEYS.USERS, JSON.stringify(users));
     notifyCrossTabSync('users');
   } catch (e) {
     try {
       // Auto-compact heavy screenshots from non-active records if browser quota is tight
-      const activeId = (protectMemberId || localStorage.getItem('emo_active_member_id') || '').toUpperCase();
+      const activeId = (protectMemberId || sessionStorage.getItem('emo_active_member_id') || '').toUpperCase();
       const compacted = users.map((u) => {
         if (u.memberId.toUpperCase() === activeId) return u;
         return {
@@ -655,7 +668,7 @@ function saveLocalUsers(users: User[], protectMemberId?: string) {
           paymentScreenshot: u.paymentScreenshot && u.paymentScreenshot.length > 60000 ? undefined : u.paymentScreenshot,
         };
       });
-      localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(compacted));
+      runtimeCache.setItem(STORAGE_KEYS.USERS, JSON.stringify(compacted));
       notifyCrossTabSync('users');
     } catch {
       try {
@@ -665,7 +678,7 @@ function saveLocalUsers(users: User[], protectMemberId?: string) {
           paymentScreenshot: undefined,
           profilePic: u.profilePic && u.profilePic.length > 20000 ? '' : u.profilePic,
         }));
-        localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(minimal));
+        runtimeCache.setItem(STORAGE_KEYS.USERS, JSON.stringify(minimal));
         notifyCrossTabSync('users');
       } catch (e2) {
         console.error('Local save error', e, e2);
@@ -831,9 +844,9 @@ function upsertLocalUsersBatch(incomingUsers: User[]): { addedUsers: number; upd
 
 function getLocalSettings(): SystemSettings {
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.SETTINGS);
+    const raw = runtimeCache.getItem(STORAGE_KEYS.SETTINGS);
     if (!raw) {
-      localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(defaultSettings));
+      runtimeCache.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(defaultSettings));
       return defaultSettings;
     }
     const parsed = JSON.parse(raw);
@@ -851,7 +864,7 @@ function getLocalSettings(): SystemSettings {
 
 function saveLocalSettings(settings: SystemSettings) {
   try {
-    localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(settings));
+    runtimeCache.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(settings));
     notifyCrossTabSync('settings');
   } catch (e) {
     console.error('Local save error', e);
@@ -860,7 +873,7 @@ function saveLocalSettings(settings: SystemSettings) {
 
 function getLocalMessages(): ChatMessage[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.MESSAGES);
+    const raw = runtimeCache.getItem(STORAGE_KEYS.MESSAGES);
     return raw ? JSON.parse(raw) : [];
   } catch {
     return [];
@@ -869,7 +882,7 @@ function getLocalMessages(): ChatMessage[] {
 
 function saveLocalMessages(msgs: ChatMessage[]) {
   try {
-    localStorage.setItem(STORAGE_KEYS.MESSAGES, JSON.stringify(msgs));
+    runtimeCache.setItem(STORAGE_KEYS.MESSAGES, JSON.stringify(msgs));
     notifyCrossTabSync('messages');
   } catch (e) {
     console.error('Local save error', e);
@@ -923,10 +936,11 @@ export function sanitizeBaseUrl(rawUrl: string): string {
 
 let runtimeConfigApiBase = '';
 let runtimeConfigLoaded = false;
+let inMemoryAdminToken = '';
 
 export function getRemoteApiBaseUrl(): string {
   try {
-    const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(STORAGE_KEYS.REMOTE_API_URL) || '' : '';
+    const saved = true ? runtimeCache.getItem(STORAGE_KEYS.REMOTE_API_URL) || '' : '';
     if (saved) {
       const cleanSaved = sanitizeBaseUrl(saved);
       if (cleanSaved) return cleanSaved;
@@ -969,9 +983,9 @@ export function setRemoteApiBaseUrl(url: string): string {
   const clean = sanitizeBaseUrl(url);
   try {
     if (clean) {
-      localStorage.setItem(STORAGE_KEYS.REMOTE_API_URL, clean);
+      runtimeCache.setItem(STORAGE_KEYS.REMOTE_API_URL, clean);
     } else {
-      localStorage.removeItem(STORAGE_KEYS.REMOTE_API_URL);
+      runtimeCache.removeItem(STORAGE_KEYS.REMOTE_API_URL);
     }
   } catch {
     // ignore
@@ -1094,13 +1108,8 @@ async function safeFetch(url: string, options?: RequestInit): Promise<any> {
   const maxAttempts = method === 'GET' ? 2 : 1;
   const headers = new Headers(options?.headers || undefined);
   if (url.startsWith('/api/admin/') && url !== '/api/admin/login' && !headers.has('Authorization')) {
-    try {
-      const token = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(STORAGE_KEYS.ADMIN_TOKEN) || '' : '';
-      if (token) {
-        headers.set('Authorization', `Bearer ${token}`);
-      }
-    } catch {
-      // ignore storage restrictions
+    if (inMemoryAdminToken) {
+      headers.set('Authorization', `Bearer ${inMemoryAdminToken}`);
     }
   }
 
@@ -1126,11 +1135,7 @@ async function safeFetch(url: string, options?: RequestInit): Promise<any> {
 
       const contentType = res.headers.get('content-type') || '';
       if (res.status === 401 && url.startsWith('/api/admin/') && url !== '/api/admin/login') {
-        try {
-          sessionStorage.removeItem(STORAGE_KEYS.ADMIN_TOKEN);
-        } catch {
-          // ignore
-        }
+        inMemoryAdminToken = '';
       }
       if (contentType.includes('application/json')) {
         return await res.json();
@@ -1326,7 +1331,7 @@ export const api = {
         body: JSON.stringify(normalizedPayload),
       });
       if (data?.success && data.sessionId) {
-        localStorage.setItem('emo_active_session_id', data.sessionId);
+        sessionStorage.setItem('emo_active_session_id', data.sessionId);
       }
       if (data?.success && data.user) {
         removeIncompleteReg(tempId);
@@ -1446,6 +1451,11 @@ export const api = {
       });
       return data;
     } catch {
+      // No localStorage fallback: every registration must persist on the central server so Admin Panel receives it automatically.
+      return {
+        success: false,
+        message: 'सर्वर से कनेक्शन नहीं हो पाया। कृपया इंटरनेट जांचकर पुनः सबमिट करें — आपका रजिस्ट्रेशन सीधे एडमिन पैनल में सेव होगा।',
+      };
       const users = getLocalUsers();
       const normEmail = cleanEmail;
       const normPhone = cleanPhone;
@@ -1522,7 +1532,7 @@ export const api = {
 
       users.push(newUser);
       saveLocalUsers(users, newUser.memberId);
-      localStorage.setItem('emo_active_session_id', sessionId);
+      sessionStorage.setItem('emo_active_session_id', sessionId);
 
       const dev = payload.deviceInfo;
       const devSummary = dev
@@ -1927,7 +1937,7 @@ export const api = {
       });
       if (data?.success && data.user) {
         if (data.sessionId) {
-          localStorage.setItem('emo_active_session_id', data.sessionId);
+          sessionStorage.setItem('emo_active_session_id', data.sessionId);
         }
         upsertLocalUser(data.user, { password: cleanPwd });
         await this.recordAuditLog({
@@ -1963,7 +1973,7 @@ export const api = {
           // fall through to local session issuance
         }
         const sessionId = `sess-${Date.now()}`;
-        localStorage.setItem('emo_active_session_id', sessionId);
+        sessionStorage.setItem('emo_active_session_id', sessionId);
         await this.recordAuditLog({
           eventType: 'login',
           status: cachedMatch.verificationStatus === 'rejected' ? 'rejected' : 'success',
@@ -2037,7 +2047,7 @@ export const api = {
         user.activeSessionId = sessionId;
         saveLocalUsers(users, user.memberId);
       }
-      localStorage.setItem('emo_active_session_id', sessionId);
+      sessionStorage.setItem('emo_active_session_id', sessionId);
       await this.recordAuditLog({
         eventType: 'login',
         status: user.verificationStatus === 'rejected' ? 'rejected' : 'success',
@@ -2111,7 +2121,7 @@ export const api = {
       body: JSON.stringify(payload),
     });
     if (data?.success && data.sessionId) {
-      localStorage.setItem('emo_active_session_id', data.sessionId);
+      sessionStorage.setItem('emo_active_session_id', data.sessionId);
     }
     if (data?.success && data.user) {
       upsertLocalUser(data.user, {
@@ -2134,7 +2144,7 @@ export const api = {
       body: JSON.stringify({ user, deviceInfo, preserveSessionId }),
     });
     if (data?.success && data.sessionId && !preserveSessionId) {
-      localStorage.setItem('emo_active_session_id', data.sessionId);
+      sessionStorage.setItem('emo_active_session_id', data.sessionId);
     }
     if (data?.success && data.user) {
       upsertLocalUser(data.user);
@@ -2624,12 +2634,12 @@ export const api = {
     };
     try {
       const encoded = encodeSecureEnvelope(fullDraft);
-      localStorage.setItem(STORAGE_KEYS.SECURE_REG_DRAFT, encoded);
+      runtimeCache.setItem(STORAGE_KEYS.SECURE_REG_DRAFT, encoded);
     } catch {
       // If screenshot causes quota overflow, save draft without screenshot first
       try {
         const compactDraft: SecureRegistrationDraft = { ...fullDraft, paymentScreenshot: undefined, profilePic: undefined };
-        localStorage.setItem(STORAGE_KEYS.SECURE_REG_DRAFT, encodeSecureEnvelope(compactDraft));
+        runtimeCache.setItem(STORAGE_KEYS.SECURE_REG_DRAFT, encodeSecureEnvelope(compactDraft));
       } catch {
         // ignore
       }
@@ -2659,7 +2669,7 @@ export const api = {
 
   loadSecureRegDraft(): SecureRegistrationDraft | null {
     try {
-      const raw = localStorage.getItem(STORAGE_KEYS.SECURE_REG_DRAFT);
+      const raw = runtimeCache.getItem(STORAGE_KEYS.SECURE_REG_DRAFT);
       if (!raw) return null;
       return decodeSecureEnvelope(raw);
     } catch {
@@ -2669,9 +2679,9 @@ export const api = {
 
   clearSecureRegDraft(): void {
     try {
-      const draftId = localStorage.getItem(STORAGE_KEYS.SECURE_DRAFT_ID);
-      localStorage.removeItem(STORAGE_KEYS.SECURE_REG_DRAFT);
-      localStorage.removeItem(STORAGE_KEYS.SECURE_DRAFT_ID);
+      const draftId = runtimeCache.getItem(STORAGE_KEYS.SECURE_DRAFT_ID);
+      runtimeCache.removeItem(STORAGE_KEYS.SECURE_REG_DRAFT);
+      runtimeCache.removeItem(STORAGE_KEYS.SECURE_DRAFT_ID);
       if (draftId) {
         fetch(resolveApiUrl(`/api/auth/register-draft/${encodeURIComponent(draftId)}`), { method: 'DELETE' }).catch(() => {});
       }
@@ -2770,7 +2780,7 @@ export const api = {
         body: JSON.stringify(payload),
       });
       if (res?.success && res.sessionId) {
-        localStorage.setItem('emo_active_session_id', res.sessionId);
+        sessionStorage.setItem('emo_active_session_id', res.sessionId);
       }
       return res;
     } catch {
@@ -3004,7 +3014,7 @@ export const api = {
       });
       return res;
     } catch {
-      const existing: ContactInquiry[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.CONTACTS) || '[]');
+      const existing: ContactInquiry[] = JSON.parse(runtimeCache.getItem(STORAGE_KEYS.CONTACTS) || '[]');
       const item: ContactInquiry = {
         id: `cnt-${Date.now()}`,
         name: payload.name,
@@ -3016,112 +3026,118 @@ export const api = {
         status: 'new',
       };
       existing.unshift(item);
-      localStorage.setItem(STORAGE_KEYS.CONTACTS, JSON.stringify(existing));
+      runtimeCache.setItem(STORAGE_KEYS.CONTACTS, JSON.stringify(existing));
       return { success: true, inquiry: item };
     }
   },
 
-  // ==================== ADMIN ROUTES ====================
+  // ==================== ADMIN ROUTES (Password-Only Live Server Auth) ====================
   getAdminToken(): string {
-    try {
-      return sessionStorage.getItem(STORAGE_KEYS.ADMIN_TOKEN) || '';
-    } catch {
-      return '';
-    }
+    return inMemoryAdminToken;
   },
 
   clearAdminToken(): void {
-    try {
-      sessionStorage.removeItem(STORAGE_KEYS.ADMIN_TOKEN);
-    } catch {
-      // ignore
-    }
+    inMemoryAdminToken = '';
   },
 
-  hasLocalAdminPasscode(): boolean {
-    try {
-      return Boolean(typeof localStorage !== 'undefined' && localStorage.getItem(STORAGE_KEYS.LOCAL_ADMIN_HASH));
-    } catch {
-      return false;
-    }
-  },
-
-  clearLocalAdminPasscode(): void {
-    try {
-      if (typeof localStorage !== 'undefined') {
-        localStorage.removeItem(STORAGE_KEYS.LOCAL_ADMIN_HASH);
-      }
-      if (typeof sessionStorage !== 'undefined') {
-        sessionStorage.removeItem(STORAGE_KEYS.ADMIN_TOKEN);
-      }
-    } catch {
-      // ignore storage errors
-    }
-  },
-
-  async setLocalAdminPasscode(passcode: string): Promise<{ success: boolean; message?: string }> {
-    const clean = passcode.trim();
-    if (clean.length < 6) {
-      return { success: false, message: 'ऑफ़लाइन एडमिन पासकोड कम से कम 6 अक्षरों का होना चाहिए।' };
-    }
-    const digest = await sha256Hex(`emo-local-v1:${clean}`);
-    try {
-      localStorage.setItem(STORAGE_KEYS.LOCAL_ADMIN_HASH, digest);
-    } catch {
-      return { success: false, message: 'ब्राउज़र स्टोरेज उपलब्ध नहीं है।' };
-    }
-    return { success: true };
-  },
-
-  async adminLogin(password: string): Promise<{
+  async adminLogin(
+    password: string,
+    controlId?: string
+  ): Promise<{
     success: boolean;
     token?: string;
-    offlineMode?: boolean;
-    needsOfflineSetup?: boolean;
+    role?: 'master' | 'delegated';
+    actorId?: string;
+    actorName?: string;
+    adminPasswordEnvConfigured?: boolean;
+    masterIdEnvConfigured?: boolean;
     message?: string;
   }> {
+    const cleanPwd = String(password || '').trim();
+    const cleanId = String(controlId || '').trim();
+    if (!cleanPwd) {
+      return { success: false, message: 'कृपया Security Key / Control Password दर्ज करें।' };
+    }
     try {
       const res = await safeFetch('/api/admin/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password }),
+        body: JSON.stringify({ controlId: cleanId, password: cleanPwd }),
       });
       if (res?.success && res.token) {
-        try {
-          sessionStorage.setItem(STORAGE_KEYS.ADMIN_TOKEN, res.token);
-        } catch {
-          // ignore
-        }
-      }
-      return res;
-    } catch {
-      // Genuine offline / static host without backend: never hardcode default admin passwords in client JS
-      const clean = String(password || '').trim();
-      let storedHash = '';
-      try {
-        storedHash = localStorage.getItem(STORAGE_KEYS.LOCAL_ADMIN_HASH) || '';
-      } catch {
-        storedHash = '';
-      }
-      if (!storedHash) {
+        inMemoryAdminToken = String(res.token);
         return {
-          success: false,
-          offlineMode: true,
-          needsOfflineSetup: true,
-          message: 'गलत पासवर्ड या सेवा अस्थायी रूप से उपलब्ध नहीं है। कृपया पुनः प्रयास करें।',
+          success: true,
+          token: inMemoryAdminToken,
+          role: res.role === 'delegated' ? 'delegated' : 'master',
+          actorId: res.actorId,
+          actorName: res.actorName,
+          adminPasswordEnvConfigured: Boolean(res.adminPasswordEnvConfigured),
+          masterIdEnvConfigured: Boolean(res.masterIdEnvConfigured),
         };
       }
-      const inputHash = await sha256Hex(`emo-local-v1:${clean}`);
-      if (inputHash === storedHash) {
-        const offlineToken = `emo-local-${Date.now()}`;
-        try {
-          sessionStorage.setItem(STORAGE_KEYS.ADMIN_TOKEN, offlineToken);
-        } catch {
-          // ignore
-        }
-        return { success: true, token: offlineToken, offlineMode: true };
-      }
-      return { success: false, offlineMode: true, message: 'गलत पासवर्ड! कृपया सही एडमिन सुरक्षा पासवर्ड दर्ज करें।' };
+      return {
+        success: false,
+        adminPasswordEnvConfigured: Boolean(res?.adminPasswordEnvConfigured),
+        masterIdEnvConfigured: Boolean(res?.masterIdEnvConfigured),
+        message: res?.message || 'गलत Control ID या Security Key / Password!',
+      };
+    } catch {
+      return {
+        success: false,
+        message: isStaticHost
+          ? 'लाइव बैकएंड सर्वर अभी कनेक्ट नहीं है। कृपया VITE_API_BASE_URL सेट करें।'
+          : 'सर्वर अभी उपलब्ध नहीं है। कृपया कुछ क्षण बाद पुनः प्रयास करें।',
+      };
+    }
+  },
+
+  async getAdminMe(): Promise<{
+    success: boolean;
+    role?: 'master' | 'delegated';
+    actorId?: string;
+    actorName?: string;
+  }> {
+    if (!inMemoryAdminToken) return { success: false };
+    try {
+      const res = await safeFetch('/api/admin/me', {
+        headers: { Authorization: `Bearer ${inMemoryAdminToken}` },
+      });
+      if (res?.success) return res;
+    } catch {
+      // ignore
+    }
+    return { success: false };
+  },
+
+  async updateUserControlAccess(
+    memberId: string,
+    payload: {
+      canAccessControl: boolean;
+      controlPassword?: string;
+      clearControlPassword?: boolean;
+    }
+  ): Promise<{ success: boolean; user?: User; message?: string }> {
+    const cleanId = String(memberId || '').trim().toUpperCase();
+    try {
+      const res = await safeFetch(`/api/admin/user/${encodeURIComponent(cleanId)}/control-access`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(inMemoryAdminToken ? { Authorization: `Bearer ${inMemoryAdminToken}` } : {}),
+        },
+        body: JSON.stringify(payload),
+      });
+      if (res?.success) return res;
+      return {
+        success: false,
+        message: res?.message || 'Control Access अपडेट नहीं हो सका।',
+      };
+    } catch {
+      return {
+        success: false,
+        message: 'सर्वर से कनेक्शन नहीं हो सका। कृपया पुनः प्रयास करें।',
+      };
     }
   },
 
@@ -3173,15 +3189,14 @@ export const api = {
 
   async getAdminUsers(): Promise<{ success: boolean; users?: User[]; fromServer?: boolean; unauthorized?: boolean }> {
     try {
-      const res = await safeFetch('/api/admin/users');
+      const res = await safeFetch('/api/admin/users', { cache: 'no-store' });
       if (res?.success && Array.isArray(res.users)) {
         upsertLocalUsersBatch(res.users);
         return { ...res, fromServer: true };
       }
-      return res;
+      return res || { success: false, users: [], fromServer: true };
     } catch {
-      const users = getLocalUsers();
-      return { success: true, users, fromServer: false };
+      return { success: false, users: [], fromServer: false };
     }
   },
 
@@ -3222,14 +3237,13 @@ export const api = {
         };
       }
     } catch {
-      // fall back to local immutable responses cache + users backfill
+      // server unavailable
     }
-    const local = buildLocalResponsesFromUsers();
     return {
-      success: true,
-      responses: local,
-      totalCount: local.length,
-      unreadCount: local.filter((r) => !r.seenByAdmin).length,
+      success: false,
+      responses: [],
+      totalCount: 0,
+      unreadCount: 0,
       fromServer: false,
       alertChannels: { telegramConfigured: false, webhookConfigured: false },
     };
@@ -3332,6 +3346,7 @@ export const api = {
       }
       return res;
     } catch {
+      return { success: false, message: 'सर्वर कनेक्शन उपलब्ध नहीं है — निर्णय सेव नहीं हो सका।' };
       const users = getLocalUsers();
       const idx = users.findIndex((u) => u.memberId.toUpperCase() === memberId.trim().toUpperCase());
       if (idx === -1) return { success: false, message: 'यूजर नहीं मिला।' };
@@ -3399,6 +3414,7 @@ export const api = {
       }
       return res;
     } catch {
+      return { success: false, message: 'सर्वर कनेक्शन उपलब्ध नहीं है — बैन स्टेटस अपडेट नहीं हो सका।' };
       const users = getLocalUsers();
       const idx = users.findIndex((u) => u.memberId.toUpperCase() === cleanId);
       if (idx === -1) return { success: false, message: 'यूजर नहीं मिला।' };
@@ -3472,10 +3488,7 @@ export const api = {
       }
       return res;
     } catch {
-      const current = getLocalSettings();
-      const updated = { ...current, ...settings };
-      saveLocalSettings(updated);
-      return { success: true, settings: updated };
+      return { success: false, message: 'सर्वर कनेक्शन उपलब्ध नहीं है — सेटिंग्स सेव नहीं हो सकीं।' };
     }
   },
 
@@ -3758,7 +3771,7 @@ export const api = {
               paymentScreenshot: rec.payload.paymentScreenshot,
             });
             if (regRes.sessionId) {
-              localStorage.setItem('emo_active_session_id', regRes.sessionId);
+              sessionStorage.setItem('emo_active_session_id', regRes.sessionId);
             }
             removeIncompleteReg(rec.tempId);
             restoredUser = regRes.user;

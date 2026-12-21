@@ -185,7 +185,7 @@ export const LegalCompanyModal: React.FC<LegalCompanyModalProps> = ({
                     name: 'विकास कुमार (Vikas Kumar)',
                     role: 'संस्थापक एवं मुख्य कार्यकारी (Founder & CEO)',
                     bio: 'डिजिटल नेटवर्किंग, फिनटेक समाधान एवं कम्यूनिटी बिल्डिंग में 5+ वर्षों का अनुभव।',
-                    contact: 'newuserhelpline@gmail.com',
+                    contact: 'आधिकारिक इन-ऐप सपोर्ट डेस्क',
                     dp: './emoneyo-logo.png',
                   };
                   const support = systemSettings.leaderProfiles?.support || {
@@ -550,26 +550,23 @@ export const LegalCompanyModal: React.FC<LegalCompanyModalProps> = ({
                     </div>
                   </a>
 
-                  {/* Email Card */}
-                  <a
-                    href={`mailto:${systemSettings.helplineEmail}`}
-                    className="p-4 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-2xl flex items-center gap-3.5 transition-all text-left block"
-                  >
+                  {/* Privacy-Protected In-App Help Desk Card */}
+                  <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl flex items-center gap-3.5 text-left">
                     <div className="p-3 bg-blue-600 text-white rounded-xl shrink-0 shadow-sm">
                       <Mail className="w-5 h-5" />
                     </div>
                     <div className="min-w-0">
                       <span className="text-[10px] font-black text-slate-500 uppercase tracking-wider block">
-                        ईमेल सहायता डेस्क
+                        सुरक्षित ऑनलाइन सहायता डेस्क
                       </span>
                       <p className="font-bold text-slate-900 text-xs sm:text-sm truncate">
-                        {systemSettings.helplineEmail}
+                        नीचे शिकायत फॉर्म से सीधा संदेश भेजें
                       </p>
                       <p className="text-[11px] text-slate-500 mt-0.5">
-                        जवाब का समय: 2 से 4 घंटे
+                        जवाब का समय: 2 से 4 घंटे (ईमेल गोपनीय)
                       </p>
                     </div>
-                  </a>
+                  </div>
 
                   {/* WhatsApp Support (if enabled) */}
                   {systemSettings.showWhatsApp && systemSettings.whatsAppNumber && (

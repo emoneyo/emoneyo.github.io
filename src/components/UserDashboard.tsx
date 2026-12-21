@@ -1553,8 +1553,8 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                 EmoneyO आधिकारिक सपोर्ट डेस्क
               </span>
             </div>
-            <span className="text-[10px] text-slate-300 font-mono truncate">
-              newuserhelpline@gmail.com
+            <span className="text-[10px] text-emerald-300 font-semibold truncate">
+              24x7 सुरक्षित लाइव हेल्प डेस्क
             </span>
           </div>
 

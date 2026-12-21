@@ -91,7 +91,7 @@ EmoneyO NORMAL और FAST 3-LEVEL सेवाओं के साथ अपन
 ${referralLink}
 
 सत्यापित स्पॉन्सर: ${memberId}
-हेल्पलाइन: newuserhelpline@gmail.com
+हेल्पलाइन: आधिकारिक इन-ऐप सपोर्ट डेस्क (@NEWUSERHELPLINE)
 आज ही टीम का हिस्सा बनें! ✨`,
     },
   ];

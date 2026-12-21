@@ -62,7 +62,7 @@ const DEFAULT_FORCE_LOGOUT_WARNING =
 export default function App() {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [systemSettings, setSystemSettings] = useState<SystemSettings>({
-    helplineEmail: 'newuserhelpline@gmail.com',
+    helplineEmail: 'In-App Support Desk',
     telegramChannel: 'https://t.me/NEWUSERHELPLINE',
     showWhatsApp: false,
     whatsAppNumber: '8877490845',
@@ -162,7 +162,7 @@ export default function App() {
         name: 'विकास कुमार (Vikas Kumar)',
         role: 'संस्थापक एवं मुख्य कार्यकारी (Founder & CEO)',
         bio: 'डिजिटल नेटवर्किंग, फिनटेक समाधान एवं कम्यूनिटी बिल्डिंग में 5+ वर्षों का अनुभव।',
-        contact: 'newuserhelpline@gmail.com',
+        contact: 'आधिकारिक इन-ऐप सपोर्ट डेस्क',
         dp: './emoneyo-logo.png',
       },
       support: {
@@ -182,6 +182,56 @@ export default function App() {
   const [idCardModalOpen, setIdCardModalOpen] = useState<boolean>(false);
   const [idCardModalMode, setIdCardModalMode] = useState<'owner' | 'sponsor'>('owner');
   const [adminPanelOpen, setAdminPanelOpen] = useState<boolean>(false);
+  const copyrightTapRef = React.useRef<{ count: number; lastTs: number }>({ count: 0, lastTs: 0 });
+
+  // Private Control Panel access triggers (hidden from public UI)
+  // 1) URL hash `#control` or query `?control=1`
+  // 2) Keyboard shortcut `Ctrl+Shift+K` (or `Cmd+Shift+K`)
+  // 3) Mobile trigger: tap the footer copyright line 5 times within 3 seconds
+  useEffect(() => {
+    const checkHashOrQuery = () => {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const h = (window.location.hash || '').toLowerCase();
+        if (
+          params.get('control') === '1' ||
+          h === '#control' ||
+          h === '#admin-control'
+        ) {
+          setAdminPanelOpen(true);
+        }
+      } catch {
+        // ignore URL parse errors
+      }
+    };
+    checkHashOrQuery();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setAdminPanelOpen(true);
+      }
+    };
+    window.addEventListener('hashchange', checkHashOrQuery);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('hashchange', checkHashOrQuery);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, []);
+
+  const handleCopyrightTap = () => {
+    const now = Date.now();
+    if (now - copyrightTapRef.current.lastTs > 3000) {
+      copyrightTapRef.current = { count: 1, lastTs: now };
+      return;
+    }
+    const next = copyrightTapRef.current.count + 1;
+    copyrightTapRef.current = { count: next, lastTs: now };
+    if (next >= 5) {
+      copyrightTapRef.current = { count: 0, lastTs: 0 };
+      setAdminPanelOpen(true);
+    }
+  };
   const [promoKitOpen, setPromoKitOpen] = useState<boolean>(false);
   const [guidelinesOpen, setGuidelinesOpen] = useState<boolean>(false);
   const [legalModalOpen, setLegalModalOpen] = useState<boolean>(false);
@@ -229,7 +279,7 @@ export default function App() {
       const params = new URLSearchParams(window.location.search);
       const ref = params.get('ref')?.trim().toUpperCase();
       if (ref) return ref;
-      return localStorage.getItem('emo_referred_sponsor_id') || null;
+      return sessionStorage.getItem('emo_referred_sponsor_id') || null;
     } catch {
       return null;
     }
@@ -242,8 +292,8 @@ export default function App() {
 
   const handleForceLoggedOut = (msg?: string) => {
     setCurrentUser(null);
-    localStorage.removeItem('emo_active_member_id');
-    localStorage.removeItem('emo_active_session_id');
+    sessionStorage.removeItem('emo_active_member_id');
+    sessionStorage.removeItem('emo_active_session_id');
     setIdCardModalOpen(false);
     setRegisterModalOpen(false);
     setLoginModalOpen(false);
@@ -257,8 +307,8 @@ export default function App() {
     let cancelled = false;
     initRemoteApiFromUrl();
 
-    const savedMemberId = localStorage.getItem('emo_active_member_id');
-    const savedSessionId = localStorage.getItem('emo_active_session_id') || '';
+    const savedMemberId = sessionStorage.getItem('emo_active_member_id');
+    const savedSessionId = sessionStorage.getItem('emo_active_session_id') || '';
 
     // Check for referral query param immediately: ?ref=EMO10RK01
     const params = new URLSearchParams(window.location.search);
@@ -268,9 +318,9 @@ export default function App() {
       setPreFilledSponsorId(cleanRef);
       setArrivedSponsorId(cleanRef);
       try {
-        localStorage.setItem('emo_referred_sponsor_id', cleanRef);
+        sessionStorage.setItem('emo_referred_sponsor_id', cleanRef);
       } catch {
-        // ignore storage quota errors
+        // ignore storage errors
       }
       if (!savedMemberId) {
         setRegisterModalOpen(true);
@@ -290,29 +340,11 @@ export default function App() {
         })
         .catch((err) => console.error('Error fetching settings:', err));
 
-      const cachedUsers = api.getCachedLocalUsers();
-
-      // 1. Ensure any locally saved snapshots are safely preserved inside local users list
-      api.ensureIncompleteUsersCached();
-      let incompleteItems = api.getIncompleteRegistrations(savedMemberId || undefined);
-
-      // 2. Check if live backend server is reachable and auto-sync silently
-      const health = await api.checkServerConnection();
+      // Check live server connection and restore active member session purely from server
+      const health = await api.checkServerConnection().catch(() => ({ connected: false }));
       if (cancelled) return;
-      if (health.connected) {
-        if (cachedUsers.length > 0 && api.getAdminToken()) {
-          await api.cloudMerge({ users: cachedUsers }).catch(() => {});
-        }
-        if (incompleteItems.length > 0) {
-          await api.retryIncompleteRegistrations().catch(() => {});
-          incompleteItems = api.getIncompleteRegistrations(savedMemberId || undefined);
-        }
-      }
 
-      const unsavedRawItems = incompleteItems.filter((i) => !i.user || !i.user.memberId);
-      const dismissedThisSession = sessionStorage.getItem('emo_sync_prompt_dismissed') === '1';
-
-      if (savedMemberId) {
+      if (savedMemberId && health.connected) {
         if (savedSessionId) {
           const check = await api.validateSession(savedMemberId, savedSessionId);
           if (cancelled) return;
@@ -329,46 +361,13 @@ export default function App() {
             if (data.user.verificationStatus === 'rejected') {
               setRejectionPopupUser(data.user);
             }
-            if (health.connected && unsavedRawItems.length > 0 && !dismissedThisSession) {
-              setPendingSyncPrompt({ items: unsavedRawItems, cachedUser: data.user });
-            }
           } else {
-            // Keep user signed in from local cache while background auto-sync handles recovery
-            const cachedMatch = cachedUsers.find(
-              (u) => u.memberId.toUpperCase() === savedMemberId.toUpperCase()
-            );
-            if (cachedMatch || incompleteItems.length > 0) {
-              if (cachedMatch) {
-                setCurrentUser(cachedMatch);
-                if (cachedMatch.verificationStatus === 'rejected') {
-                  setRejectionPopupUser(cachedMatch);
-                }
-              }
-              if (health.connected && !dismissedThisSession && (unsavedRawItems.length > 0 || !cachedMatch)) {
-                setPendingSyncPrompt({ items: incompleteItems, cachedUser: cachedMatch || null });
-              }
-            } else {
-              localStorage.removeItem('emo_active_member_id');
-              localStorage.removeItem('emo_active_session_id');
-            }
+            sessionStorage.removeItem('emo_active_member_id');
+            sessionStorage.removeItem('emo_active_session_id');
           }
         } catch {
-          if (cancelled) return;
-          const cachedMatch = cachedUsers.find(
-            (u) => u.memberId.toUpperCase() === savedMemberId.toUpperCase()
-          );
-          if (cachedMatch) {
-            setCurrentUser(cachedMatch);
-            if (cachedMatch.verificationStatus === 'rejected') {
-              setRejectionPopupUser(cachedMatch);
-            }
-          }
-          if (health.connected && !dismissedThisSession && unsavedRawItems.length > 0) {
-            setPendingSyncPrompt({ items: unsavedRawItems, cachedUser: cachedMatch || null });
-          }
+          // leave signed out when server unreachable
         }
-      } else if (health.connected && !dismissedThisSession && unsavedRawItems.length > 0) {
-        setPendingSyncPrompt({ items: unsavedRawItems, cachedUser: null });
       }
     };
 
@@ -384,8 +383,8 @@ export default function App() {
     if (!currentUser) return;
 
     const memberId = currentUser.memberId;
-    const sessionId = localStorage.getItem('emo_active_session_id') || currentUser.activeSessionId || '';
-    const deviceId = localStorage.getItem('emo_device_id') || '';
+    const sessionId = sessionStorage.getItem('emo_active_session_id') || currentUser.activeSessionId || '';
+    const deviceId = sessionStorage.getItem('emo_device_id') || '';
 
     let disposed = false;
     let ws: WebSocket | null = null;
@@ -420,7 +419,7 @@ export default function App() {
         ws = socket;
         socket.onopen = () => {
           attempt = 0;
-          const latestSessionId = localStorage.getItem('emo_active_session_id') || sessionId;
+          const latestSessionId = sessionStorage.getItem('emo_active_session_id') || sessionId;
           socket.send(
             JSON.stringify({
               type: 'auth',
@@ -445,6 +444,8 @@ export default function App() {
             const parsed = JSON.parse(event.data);
             if (parsed?.type === 'force_logout') {
               handleForceLoggedOut(parsed.message);
+            } else if (parsed?.type === 'user_updated' && parsed.user) {
+              setCurrentUser(parsed.user);
             } else if (parsed?.type === 'verification_updated' && parsed.user) {
               if (parsed.user.isBanned) {
                 handleForceLoggedOut(
@@ -493,7 +494,7 @@ export default function App() {
 
     const pollInterval = setInterval(async () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      const latestSessionId = localStorage.getItem('emo_active_session_id') || sessionId;
+      const latestSessionId = sessionStorage.getItem('emo_active_session_id') || sessionId;
       if (!latestSessionId) return;
       const res = await api.validateSession(memberId, latestSessionId);
       if (res && res.valid === false && (res.reason === 'new_device_login' || res.reason === 'account_banned')) {
@@ -546,7 +547,7 @@ export default function App() {
         })
         .catch(() => {});
 
-      const activeId = localStorage.getItem('emo_active_member_id');
+      const activeId = sessionStorage.getItem('emo_active_member_id');
       if (activeId) {
         api.getProfile(activeId)
           .then((res) => {
@@ -610,9 +611,9 @@ export default function App() {
   const handleLoginSuccess = (user: User) => {
     setForceLogoutMessage(null);
     setCurrentUser(user);
-    localStorage.setItem('emo_active_member_id', user.memberId);
+    sessionStorage.setItem('emo_active_member_id', user.memberId);
     if (user.activeSessionId) {
-      localStorage.setItem('emo_active_session_id', user.activeSessionId);
+      sessionStorage.setItem('emo_active_session_id', user.activeSessionId);
     }
     setRegisterModalOpen(false);
     setLoginModalOpen(false);
@@ -630,9 +631,9 @@ export default function App() {
       setSyncRetryStatus(res.message);
       if (res.restoredUser) {
         setCurrentUser(res.restoredUser);
-        localStorage.setItem('emo_active_member_id', res.restoredUser.memberId);
+        sessionStorage.setItem('emo_active_member_id', res.restoredUser.memberId);
         if (res.restoredUser.activeSessionId) {
-          localStorage.setItem('emo_active_session_id', res.restoredUser.activeSessionId);
+          sessionStorage.setItem('emo_active_session_id', res.restoredUser.activeSessionId);
         }
         if (res.restoredUser.verificationStatus === 'rejected') {
           setRejectionPopupUser(res.restoredUser);
@@ -655,9 +656,9 @@ export default function App() {
   const handleRegisterSuccess = (newUser: User) => {
     setForceLogoutMessage(null);
     setCurrentUser(newUser);
-    localStorage.setItem('emo_active_member_id', newUser.memberId);
+    sessionStorage.setItem('emo_active_member_id', newUser.memberId);
     if (newUser.activeSessionId) {
-      localStorage.setItem('emo_active_session_id', newUser.activeSessionId);
+      sessionStorage.setItem('emo_active_session_id', newUser.activeSessionId);
     }
     setRegisterModalOpen(false);
     setLoginModalOpen(false);
@@ -667,15 +668,15 @@ export default function App() {
   // Handle logout: clean server & client session purge and view reset
   const handleLogout = () => {
     const loggedOutMemberId = currentUser?.memberId;
-    const savedSessionId = localStorage.getItem('emo_active_session_id') || currentUser?.activeSessionId;
-    const devId = localStorage.getItem('emo_device_id') || undefined;
+    const savedSessionId = sessionStorage.getItem('emo_active_session_id') || currentUser?.activeSessionId;
+    const devId = sessionStorage.getItem('emo_device_id') || undefined;
     if (loggedOutMemberId) {
       api.logout(loggedOutMemberId, devId, savedSessionId).catch(() => {});
     }
     setCurrentUser(null);
     setRejectionPopupUser(null);
-    localStorage.removeItem('emo_active_member_id');
-    localStorage.removeItem('emo_active_session_id');
+    sessionStorage.removeItem('emo_active_member_id');
+    sessionStorage.removeItem('emo_active_session_id');
     setIdCardModalOpen(false);
     setRegisterModalOpen(false);
     setLoginModalOpen(false);
@@ -992,12 +993,13 @@ export default function App() {
                 <span>प्लेटफॉर्म संपर्क (Contact)</span>
               </p>
               <div className="space-y-2 text-xs sm:text-[13px]">
-                <a
-                  href={`mailto:${systemSettings.helplineEmail}`}
-                  className="block font-bold text-sky-300 hover:text-amber-300 hover:underline break-all leading-snug"
+                <button
+                  type="button"
+                  onClick={() => openLegalModal('contact')}
+                  className="block font-bold text-sky-300 hover:text-amber-300 hover:underline leading-snug text-left cursor-pointer"
                 >
-                  ईमेल: {systemSettings.helplineEmail}
-                </a>
+                  सहायता डेस्क: ऑनलाइन शिकायत / संपर्क फॉर्म
+                </button>
                 {systemSettings.telegramChannel && (
                   <a
                     href={systemSettings.telegramChannel}
@@ -1051,8 +1053,8 @@ export default function App() {
                 <p className="text-xs sm:text-[13px] text-slate-200 font-medium leading-relaxed">
                   पेमेंट, आईडी वेरिफिकेशन या अकाउंट से जुड़ी किसी भी शिकायत के लिए सीधा मैसेज भेजें — 24 घंटे के भीतर समाधान।
                 </p>
-                <p className="text-xs font-bold text-rose-300 break-all">
-                  शिकायत ईमेल: {systemSettings.helplineEmail}
+                <p className="text-xs font-bold text-rose-300">
+                  गोपनीयता सुरक्षित: सीधे इन-ऐप शिकायत डेस्क से संपर्क करें
                 </p>
               </div>
               <button
@@ -1193,10 +1195,10 @@ export default function App() {
                 <li>
                   <button
                     type="button"
-                    onClick={() => setAdminPanelOpen(true)}
-                    className="btn-3d-slate inline-flex items-center gap-1 text-xs font-extrabold text-rose-300 px-3 py-1.5 rounded-lg border-rose-400/35 cursor-pointer"
+                    onClick={() => openLegalModal('contact')}
+                    className="btn-3d-slate inline-flex items-center gap-1 text-xs font-extrabold text-sky-200 px-3 py-1.5 rounded-lg cursor-pointer"
                   >
-                    <span>एडमिन पैनल लॉगिन</span>
+                    <span>सहायता डेस्क</span>
                   </button>
                 </li>
               </ul>
@@ -1205,7 +1207,10 @@ export default function App() {
 
           {/* Bottom Copyright Row */}
           <div className="pt-4 pr-12 sm:pr-0 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5 text-xs text-slate-300 font-medium">
-            <p className="leading-relaxed">
+            <p
+              onClick={handleCopyrightTap}
+              className="leading-relaxed select-none"
+            >
               © {new Date().getFullYear()}{' '}
               <strong className="text-white">EmoneyO (EARN MONEY ONLINE)</strong> ·{' '}
               {PLATFORM_OFFICE_DETAILS.legalName}. सर्वाधिकार सुरक्षित।
@@ -1346,7 +1351,11 @@ export default function App() {
                 initialMode={idCardModalMode}
                 isOwner={true}
                 isModal={true}
-                helplineEmail={systemSettings.helplineEmail}
+                helplineEmail={
+                  systemSettings.helplineEmail && !systemSettings.helplineEmail.includes('@')
+                    ? systemSettings.helplineEmail
+                    : 'In-App Support Desk'
+                }
                 onOpenRegister={(planId, sponsorId) => {
                   setIdCardModalOpen(false);
                   if (!currentUser) {

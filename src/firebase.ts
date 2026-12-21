@@ -1,20 +1,11 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import {
-  getAuth,
-  GoogleAuthProvider,
-  onAuthStateChanged,
-  signInWithPopup,
-  signOut,
-  type User as FirebaseAuthUser,
-} from 'firebase/auth';
+import { getAuth, type User as FirebaseAuthUser } from 'firebase/auth';
 import {
   doc,
   getDocFromServer,
   getFirestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
-
-export const ADMIN_BOOTSTRAP_EMAIL = 'newuserhelpline@gmail.com';
 
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 
@@ -24,9 +15,6 @@ export const db = firebaseConfig.firestoreDatabaseId
   : getFirestore(app);
 
 export const auth = getAuth(app);
-
-export const googleProvider = new GoogleAuthProvider();
-googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export const FIREBASE_DATABASE_ID = firebaseConfig.firestoreDatabaseId || '(default)';
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId || '';
@@ -62,16 +50,17 @@ export function buildFirestoreErrorInfo(
   operationType: OperationType,
   path: string | null
 ): FirestoreErrorInfo {
+  const user: FirebaseAuthUser | null = auth.currentUser;
   return {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
+      userId: user?.uid,
+      email: user?.email,
+      emailVerified: user?.emailVerified,
+      isAnonymous: user?.isAnonymous,
+      tenantId: user?.tenantId,
       providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
+        user?.providerData?.map((provider) => ({
           providerId: provider.providerId,
           email: provider.email,
         })) || [],
@@ -100,69 +89,6 @@ export function isQuotaExceededError(error: unknown): boolean {
   );
 }
 
-export function isVerifiedAdminAuthUser(user: FirebaseAuthUser | null = auth.currentUser): boolean {
-  if (!user || !user.emailVerified || !user.email) return false;
-  return user.email.trim().toLowerCase() === ADMIN_BOOTSTRAP_EMAIL;
-}
-
-export function subscribeAuthState(
-  callback: (user: FirebaseAuthUser | null) => void
-): () => void {
-  return onAuthStateChanged(auth, callback);
-}
-
-export async function signInAdminWithGoogle(): Promise<{
-  success: boolean;
-  user?: FirebaseAuthUser;
-  message?: string;
-}> {
-  try {
-    const result = await signInWithPopup(auth, googleProvider);
-    const fbUser = result.user;
-    if (!fbUser.emailVerified) {
-      await signOut(auth).catch(() => {});
-      return {
-        success: false,
-        message: 'Google अकाउंट का ईमेल सत्यापित (verified) नहीं है।',
-      };
-    }
-    if ((fbUser.email || '').trim().toLowerCase() !== ADMIN_BOOTSTRAP_EMAIL) {
-      await signOut(auth).catch(() => {});
-      return {
-        success: false,
-        message: `केवल अधिकृत एडमिन ईमेल (${ADMIN_BOOTSTRAP_EMAIL}) से ही क्लाउड डेटाबेस जुड़ सकता है।`,
-      };
-    }
-    return { success: true, user: fbUser };
-  } catch (err: any) {
-    const code = String(err?.code || '');
-    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-      return { success: false, message: 'Google लॉगिन पॉपअप बंद कर दिया गया।' };
-    }
-    if (code === 'auth/popup-blocked') {
-      return {
-        success: false,
-        message: 'ब्राउज़र ने पॉपअप ब्लॉक कर दिया है। कृपया Pop-ups allow करके पुनः प्रयास करें।',
-      };
-    }
-    if (code === 'auth/unauthorized-domain') {
-      return {
-        success: false,
-        message:
-          'यह डोमेन Firebase Authorized Domains में जुड़ा नहीं है। Firebase Console > Authentication > Settings > Authorized domains में यह डोमेन जोड़ें।',
-      };
-    }
-    return {
-      success: false,
-      message: err?.message || 'Google क्लाउड लॉगिन में त्रुटि आई।',
-    };
-  }
-}
-
-export async function signOutAdminGoogle(): Promise<void> {
-  await signOut(auth).catch(() => {});
-}
-
 let connectionTested = false;
 let lastConnectionOk = false;
 
@@ -179,7 +105,6 @@ export async function testFirestoreConnection(): Promise<boolean> {
       lastConnectionOk = false;
       return false;
     }
-    // Missing document / non-offline response still confirms reachable Firestore backend
     const msg = error instanceof Error ? error.message : String(error);
     if (!msg.includes('permission-denied') && !msg.includes('PERMISSION_DENIED')) {
       lastConnectionOk = true;
@@ -188,7 +113,6 @@ export async function testFirestoreConnection(): Promise<boolean> {
   }
 }
 
-// Validate connectivity once on boot in browser contexts
 if (typeof window !== 'undefined') {
   void testFirestoreConnection();
 }

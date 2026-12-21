@@ -602,7 +602,7 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
       ctx.fillStyle = '#F8FAFC';
       ctx.font = 'bold 15px sans-serif';
       ctx.fillText(
-        `EmoneyO Technologies Network  •  Helpline / Complaint: ${helplineEmail}`,
+        `EmoneyO Technologies Network  •  Helpline: ${helplineEmail && !helplineEmail.includes('@') ? helplineEmail : 'In-App Support Desk'}`,
         42,
         566
       );
@@ -820,7 +820,7 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
                 categoryLabel={previewPlanTheme.categoryLabel}
                 statusLabel="SAMPLE 3D PASS"
                 sponsorId="EMO10ADMIN01"
-                email={helplineEmail}
+                email={helplineEmail && !helplineEmail.includes('@') ? helplineEmail : 'In-App Support Desk'}
                 officeLine={PLATFORM_OFFICE_DETAILS.fullAddress}
                 initialFinish={mapThemeToFinish(previewPlanTheme.key)}
               />
@@ -1118,7 +1118,7 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
               displayUser.verificationStatus === 'approved' ? 'Verified' : 'Pending'
             }
             sponsorId={displayUser.sponsorId || 'EMO10ADMIN01'}
-            email={helplineEmail}
+            email={helplineEmail && !helplineEmail.includes('@') ? helplineEmail : 'In-App Support Desk'}
             officeLine={PLATFORM_OFFICE_DETAILS.fullAddress}
             qrDataUrl={qrDataUrl}
             avatarUrl={displayUser.profilePic}
@@ -1266,7 +1266,7 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
                     {isActualOwner ? 'रेफरल व अर्निंग QR' : 'स्पॉन्सर जॉइनिंग QR'}
                   </p>
                   <p className="text-[9px] text-white/80 truncate">
-                    {PLATFORM_OFFICE_DETAILS.brandName} • {helplineEmail}
+                    {PLATFORM_OFFICE_DETAILS.brandName} • {helplineEmail && !helplineEmail.includes('@') ? helplineEmail : 'In-App Support Desk'}
                   </p>
                   <p className="text-[8.5px] text-white/65 truncate">
                     पटना, बिहार - 800001
@@ -1312,7 +1312,7 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
               <p className="flex items-start gap-1.5 break-all">
                 <Mail className="w-3.5 h-3.5 text-sky-300 shrink-0 mt-0.5" />
                 <span>
-                  <strong className="text-white">हेल्पलाइन / शिकायत:</strong> {helplineEmail}
+                  <strong className="text-white">हेल्पलाइन / शिकायत:</strong> {helplineEmail && !helplineEmail.includes('@') ? helplineEmail : 'In-App Support Desk'}
                 </span>
               </p>
               <p className="text-[10px] text-white/75 pt-0.5">

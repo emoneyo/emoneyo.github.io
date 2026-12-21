@@ -90,6 +90,9 @@ export interface User {
   bannedAt?: string;
   banReason?: string;
   canShareReferral: boolean;
+  canAccessControl?: boolean;
+  hasControlPassword?: boolean;
+  controlAccessUpdatedAt?: string;
   registrationDate: string;
   securityQuestion?: string;
   securityAnswer?: string;

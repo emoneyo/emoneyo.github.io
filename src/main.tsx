@@ -98,6 +98,20 @@ class AppErrorBoundary extends React.Component<
   }
 }
 
+// Purge legacy localStorage database records (app now uses live central server database only)
+try {
+  if (typeof window !== 'undefined' && window.localStorage) {
+    const staleKeys: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith('emo_')) staleKeys.push(k);
+    }
+    staleKeys.forEach((k) => window.localStorage.removeItem(k));
+  }
+} catch {
+  // ignore storage errors
+}
+
 const rootEl = document.getElementById('root');
 if (rootEl) {
   window.__EMO_MOUNTED__ = true;

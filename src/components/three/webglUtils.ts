@@ -1086,7 +1086,11 @@ export function createIdCardFaceTexture(
     ctx.textBaseline = 'middle';
     ctx.fillStyle = 'rgba(226, 232, 240, 0.85)';
     ctx.font = '600 21px "Inter", system-ui, sans-serif';
-    ctx.fillText((data.email || 'support@earnmoneyonline.in').slice(0, 40), 68, h - 72);
+    const safeFooterContact =
+      data.email && !data.email.includes('@')
+        ? data.email
+        : 'VERIFIED IN-APP SUPPORT DESK';
+    ctx.fillText(safeFooterContact.slice(0, 40), 68, h - 72);
 
     ctx.textAlign = 'right';
     ctx.fillStyle = data.accentHex;

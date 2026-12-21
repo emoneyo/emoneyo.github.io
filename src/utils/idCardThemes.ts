@@ -331,7 +331,7 @@ export const PLATFORM_OFFICE_DETAILS = {
   legalName: 'EmoneyO Technologies Network',
   shortAddress: 'गांधी मैदान रोड, पटना, बिहार - 800001 (भारत)',
   fullAddress: 'प्लॉट सं. 42, डिजिटल हब टावर, गांधी मैदान रोड, पटना, बिहार - 800001 (भारत)',
-  defaultEmail: 'newuserhelpline@gmail.com',
+  defaultEmail: 'In-App Support Desk',
   telegramHandle: '@NEWUSERHELPLINE',
   supportHours: 'सोम–रवि: सुबह 9:00 से रात 9:00 तक',
 };

@@ -332,6 +332,9 @@ interface UserRecord {
   bannedAt?: string;
   banReason?: string;
   canShareReferral: boolean;
+  canAccessControl?: boolean;
+  controlPasswordHash?: string;
+  controlAccessUpdatedAt?: string;
   registrationDate: string;
   securityQuestion: string;
   securityAnswer: string;
@@ -536,7 +539,7 @@ interface DatabaseSchema {
 
 const defaultSettings: SystemSettings = {
   adminPassword: 'EMOADMIN',
-  helplineEmail: 'newuserhelpline@gmail.com',
+  helplineEmail: 'In-App Support Desk',
   telegramChannel: 'https://t.me/NEWUSERHELPLINE',
   showWhatsApp: false,
   whatsAppNumber: '8877490845',
@@ -612,7 +615,7 @@ const defaultSettings: SystemSettings = {
       name: 'विकास कुमार (Vikas Kumar)',
       role: 'संस्थापक एवं मुख्य कार्यकारी (Founder & CEO)',
       bio: 'डिजिटल नेटवर्किंग, फिनटेक समाधान एवं कम्यूनिटी बिल्डिंग में 5+ वर्षों का अनुभव।',
-      contact: 'newuserhelpline@gmail.com',
+      contact: 'आधिकारिक इन-ऐप सपोर्ट डेस्क',
       dp: './emoneyo-logo.png',
     },
     support: {
@@ -630,7 +633,7 @@ const defaultAdminUser: UserRecord = {
   memberId: 'EMO10ADMIN01',
   username: 'vikas_admin',
   name: 'Vikas Kumar (Founder)',
-  email: 'newuserhelpline@gmail.com',
+  email: 'official-desk@internal',
   phone: '8877490845',
   password: 'Password@123',
   bio: 'Official EmoneyO Founder & IOIS CHAT & HELP Community Lead.',
@@ -659,7 +662,7 @@ const defaultAdminUser: UserRecord = {
   editHistory: [],
   originalRegistration: {
     name: 'Vikas Kumar (Founder)',
-    email: 'newuserhelpline@gmail.com',
+    email: 'official-desk@internal',
     phone: '8877490845',
     paymentAddress: '8877490845@spicepay',
     planId: 'fast_1000',
@@ -1133,11 +1136,20 @@ function generateMemberId(users: UserRecord[], name: string, planAmount: number)
 }
 
 function sanitizeUser(u: UserRecord) {
-  const { password: _, securityAnswer: __, ...safeUser } = u;
-  return safeUser;
+  const {
+    password: _,
+    securityAnswer: __,
+    controlPasswordHash: ___,
+    ...safeUser
+  } = u;
+  return {
+    ...safeUser,
+    canAccessControl: Boolean(u.canAccessControl),
+    hasControlPassword: Boolean(u.controlPasswordHash),
+  };
 }
 
-// Active WebSocket client registry & verified Admin session tokens
+// Active WebSocket client registry & verified Admin/Control session tokens
 interface ConnectedWsClient {
   ws: WebSocket;
   memberId: string;
@@ -1146,17 +1158,29 @@ interface ConnectedWsClient {
   role: 'member' | 'admin';
 }
 
+interface AdminSessionEntry {
+  exp: number;
+  role: 'master' | 'delegated';
+  actorId: string;
+  actorName: string;
+}
+
 const wsClients = new Set<ConnectedWsClient>();
 const ADMIN_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
-const activeAdminTokens = new Map<string, number>();
+const activeAdminTokens = new Map<string, AdminSessionEntry>();
 
-function issueAdminToken(): string {
+function issueAdminToken(meta: Omit<AdminSessionEntry, 'exp'>): string {
   const now = Date.now();
-  for (const [k, exp] of activeAdminTokens.entries()) {
-    if (exp <= now) activeAdminTokens.delete(k);
+  for (const [k, v] of activeAdminTokens.entries()) {
+    if (v.exp <= now) activeAdminTokens.delete(k);
   }
   const token = `emo-adm-${crypto.randomBytes(24).toString('hex')}`;
-  activeAdminTokens.set(token, now + ADMIN_TOKEN_TTL_MS);
+  activeAdminTokens.set(token, {
+    exp: now + ADMIN_TOKEN_TTL_MS,
+    role: meta.role,
+    actorId: meta.actorId,
+    actorName: meta.actorName,
+  });
   if (activeAdminTokens.size > 50) {
     const first = activeAdminTokens.keys().next().value;
     if (first) activeAdminTokens.delete(first);
@@ -1164,16 +1188,29 @@ function issueAdminToken(): string {
   return token;
 }
 
-function isValidAdminToken(token: unknown): boolean {
-  if (typeof token !== 'string' || !token.trim()) return false;
+function getAdminSession(token: unknown): AdminSessionEntry | null {
+  if (typeof token !== 'string' || !token.trim()) return null;
   const clean = token.trim();
-  const exp = activeAdminTokens.get(clean);
-  if (!exp) return false;
-  if (exp <= Date.now()) {
+  const entry = activeAdminTokens.get(clean);
+  if (!entry) return null;
+  if (entry.exp <= Date.now()) {
     activeAdminTokens.delete(clean);
-    return false;
+    return null;
   }
-  return true;
+  return entry;
+}
+
+function revokeDelegatedTokensForMember(memberId: string): void {
+  const target = String(memberId || '').trim().toUpperCase();
+  for (const [token, entry] of activeAdminTokens.entries()) {
+    if (entry.role === 'delegated' && entry.actorId.toUpperCase() === target) {
+      activeAdminTokens.delete(token);
+    }
+  }
+}
+
+function isValidAdminToken(token: unknown): boolean {
+  return Boolean(getAdminSession(token));
 }
 
 function extractAdminToken(req: Request): string {
@@ -1186,13 +1223,36 @@ function extractAdminToken(req: Request): string {
 
 function requireAdminAuth(req: Request, res: Response, next: () => void) {
   const token = extractAdminToken(req);
-  if (!isValidAdminToken(token)) {
+  const session = getAdminSession(token);
+  if (!session) {
     return res.status(401).json({
       success: false,
       unauthorized: true,
-      message: 'एडमिन सेशन अमान्य या समाप्त हो गया है। कृपया पुनः एडमिन लॉगिन करें।',
+      message: 'कंट्रोल सेशन अमान्य या समाप्त हो गया है। कृपया पुनः लॉगिन करें।',
     });
   }
+  (req as any).adminSession = session;
+  next();
+}
+
+function requireMasterAuth(req: Request, res: Response, next: () => void) {
+  const token = extractAdminToken(req);
+  const session = getAdminSession(token);
+  if (!session) {
+    return res.status(401).json({
+      success: false,
+      unauthorized: true,
+      message: 'कंट्रोल सेशन अमान्य या समाप्त हो गया है। कृपया पुनः लॉगिन करें।',
+    });
+  }
+  if (session.role !== 'master') {
+    return res.status(403).json({
+      success: false,
+      forbidden: true,
+      message: 'यह कार्रवाई केवल Master Control ID के लिए सुरक्षित है।',
+    });
+  }
+  (req as any).adminSession = session;
   next();
 }
 
@@ -1444,6 +1504,7 @@ async function startServer() {
       telegramConfigured: cfg.telegramConfigured,
       webhookConfigured: cfg.webhookConfigured,
       adminPasswordEnvConfigured: Boolean(process.env.ADMIN_PASSWORD?.trim()),
+      masterIdEnvConfigured: Boolean(process.env.CONTROL_MASTER_ID?.trim()),
       host: req.headers.host || '',
     });
   });
@@ -1452,28 +1513,124 @@ async function startServer() {
   app.get('/api/settings', (_req: Request, res: Response) => {
     const db = readDb();
     const { adminPassword: _, ...safeSettings } = db.settings;
-    res.json({ success: true, settings: safeSettings });
+    // Never expose personal or platform email addresses in public settings
+    const publicEmail =
+      safeSettings.helplineEmail && !safeSettings.helplineEmail.includes('@')
+        ? safeSettings.helplineEmail
+        : 'In-App Support Desk';
+    const founderContact =
+      safeSettings.leaderProfiles?.founder?.contact &&
+      !safeSettings.leaderProfiles.founder.contact.includes('@')
+        ? safeSettings.leaderProfiles.founder.contact
+        : 'आधिकारिक इन-ऐप सपोर्ट डेस्क';
+    res.json({
+      success: true,
+      settings: {
+        ...safeSettings,
+        helplineEmail: publicEmail,
+        leaderProfiles: safeSettings.leaderProfiles
+          ? {
+              ...safeSettings.leaderProfiles,
+              founder: {
+                ...safeSettings.leaderProfiles.founder,
+                contact: founderContact,
+              },
+            }
+          : safeSettings.leaderProfiles,
+      },
+    });
   });
 
   app.post('/api/admin/login', adminLoginLimiter, (req: Request, res: Response) => {
-    const { password } = req.body || {};
+    const { controlId, password } = req.body || {};
     const db = readDb();
+    const envMasterId = String(process.env.CONTROL_MASTER_ID || '').trim().toUpperCase();
     const envAdminPwd = String(process.env.ADMIN_PASSWORD || '').trim();
-    const inputPwd = typeof password === 'string' ? password : '';
-    const isMatch =
-      inputPwd.length > 0 &&
-      (envAdminPwd
-        ? safeStringEqual(inputPwd, envAdminPwd)
-        : verifyPassword(inputPwd, db.settings.adminPassword));
-    if (isMatch) {
-      const token = issueAdminToken();
-      res.json({ success: true, token });
-    } else {
-      res.status(401).json({
+    const inputId = typeof controlId === 'string' ? controlId.trim().toUpperCase().replace(/^@/, '') : '';
+    const inputPwd = typeof password === 'string' ? password.trim() : '';
+
+    if (!inputPwd) {
+      return res.status(400).json({
         success: false,
-        message: 'गलत पासवर्ड! कृपया सही एडमिन सुरक्षा पासवर्ड दर्ज करें।',
+        adminPasswordEnvConfigured: Boolean(envAdminPwd),
+        masterIdEnvConfigured: Boolean(envMasterId),
+        message: 'कृपया Security Key / Control Password दर्ज करें।',
       });
     }
+
+    // 1. Master Control Login (verified exclusively against server env secrets or hashed DB setting)
+    const masterPwdMatch = envAdminPwd
+      ? safeStringEqual(inputPwd, envAdminPwd)
+      : verifyPassword(inputPwd, db.settings.adminPassword);
+    const masterIdMatch = envMasterId
+      ? Boolean(inputId) && safeStringEqual(inputId, envMasterId)
+      : true;
+
+    if (masterPwdMatch && masterIdMatch) {
+      const token = issueAdminToken({
+        role: 'master',
+        actorId: envMasterId || inputId || 'MASTER',
+        actorName: 'Master Controller',
+      });
+      return res.json({
+        success: true,
+        token,
+        role: 'master',
+        actorId: envMasterId || 'MASTER',
+        actorName: 'Master Controller',
+        adminPasswordEnvConfigured: Boolean(envAdminPwd),
+        masterIdEnvConfigured: Boolean(envMasterId),
+      });
+    }
+
+    // 2. Delegated Per-User Control Login (requires explicit Master grant + per-user scrypt Control Password)
+    if (inputId) {
+      const member = db.users.find(
+        (u) =>
+          u.memberId.toUpperCase() === inputId ||
+          (u.username && u.username.toUpperCase() === inputId)
+      );
+      if (
+        member &&
+        member.canAccessControl === true &&
+        !member.isBanned &&
+        typeof member.controlPasswordHash === 'string' &&
+        member.controlPasswordHash.length > 0 &&
+        verifyPassword(inputPwd, member.controlPasswordHash)
+      ) {
+        const token = issueAdminToken({
+          role: 'delegated',
+          actorId: member.memberId,
+          actorName: member.name,
+        });
+        return res.json({
+          success: true,
+          token,
+          role: 'delegated',
+          actorId: member.memberId,
+          actorName: member.name,
+          adminPasswordEnvConfigured: Boolean(envAdminPwd),
+          masterIdEnvConfigured: Boolean(envMasterId),
+        });
+      }
+    }
+
+    return res.status(401).json({
+      success: false,
+      adminPasswordEnvConfigured: Boolean(envAdminPwd),
+      masterIdEnvConfigured: Boolean(envMasterId),
+      message: 'गलत Control ID या Security Key / Password! कृपया सही जानकारी दर्ज करें।',
+    });
+  });
+
+  app.get('/api/admin/me', requireAdminAuth, (req: Request, res: Response) => {
+    const session = (req as any).adminSession as AdminSessionEntry;
+    res.json({
+      success: true,
+      role: session.role,
+      actorId: session.actorId,
+      actorName: session.actorName,
+    });
   });
 
   // ==================== SPONSOR CHECK ====================
@@ -2926,7 +3083,12 @@ async function startServer() {
         registrationDate: target.registrationDate,
         sponsorId: isSelf || !target.privacySettings?.hideSponsor ? target.sponsorId : 'PROTECTED',
         sponsorName: isSelf || !target.privacySettings?.hideSponsor ? target.sponsorName : 'Protected Sponsor',
-        email: isSelf || !target.privacySettings?.hideEmail ? target.email : 'प्राइवेसी से सुरक्षित',
+        email:
+          isSelf
+            ? target.email
+            : target.memberId.toUpperCase() === 'EMO10ADMIN01' || target.privacySettings?.hideEmail
+              ? 'गोपनीय (सुरक्षित)'
+              : target.email,
         phone: isSelf || !target.privacySettings?.hidePhone ? target.phone : 'प्राइवेसी से सुरक्षित',
         profileViewsCount: target.profileViewsCount || 0,
         profileViewers: isSelf ? target.profileViewers || [] : [],
@@ -3693,6 +3855,78 @@ async function startServer() {
     }
   });
 
+  // ==================== MASTER-ONLY PER-USER CONTROL ACCESS & PASSWORD ====================
+  app.post('/api/admin/user/:memberId/control-access', requireMasterAuth, (req: Request, res: Response) => {
+    try {
+      const targetId = String(req.params.memberId || '').trim().toUpperCase();
+      const { canAccessControl, controlPassword, clearControlPassword } = req.body || {};
+      const db = readDb();
+      const user = db.users.find((u) => u.memberId.toUpperCase() === targetId);
+      if (!user) {
+        return res.status(404).json({ success: false, message: 'यूज़र नहीं मिला।' });
+      }
+
+      if (typeof canAccessControl === 'boolean') {
+        user.canAccessControl = canAccessControl;
+      }
+
+      if (clearControlPassword === true) {
+        delete user.controlPasswordHash;
+        revokeDelegatedTokensForMember(user.memberId);
+      } else if (typeof controlPassword === 'string' && controlPassword.trim().length > 0) {
+        const cleanPwd = controlPassword.trim();
+        if (cleanPwd.length < 4 || cleanPwd.length > 100) {
+          return res.status(400).json({
+            success: false,
+            message: 'Control Password कम से कम 4 अक्षरों का होना चाहिए।',
+          });
+        }
+        // Store strictly as salted scrypt hash — NEVER plaintext anywhere
+        user.controlPasswordHash = hashPassword(cleanPwd);
+        revokeDelegatedTokensForMember(user.memberId);
+      }
+
+      if (!user.canAccessControl) {
+        revokeDelegatedTokensForMember(user.memberId);
+      }
+
+      user.controlAccessUpdatedAt = new Date().toISOString();
+      writeDb(db);
+
+      // Push live user update so the member's Header shows/hides Control button automatically
+      sendToMemberSockets(user.memberId, {
+        type: 'user_updated',
+        user: sanitizeUser(user),
+      });
+      broadcastToAdminSockets({
+        type: 'admin_sync',
+        reason: 'control_access_updated',
+        memberId: user.memberId,
+      });
+
+      appendAuditLog(db, {
+        eventType: 'verification',
+        status: 'success',
+        memberId: user.memberId,
+        memberName: user.name,
+        reason: `Master updated Control Access — Button: ${user.canAccessControl ? 'ON' : 'OFF'} | Password: ${user.controlPasswordHash ? 'SET (Encrypted)' : 'NONE'}`,
+        source: 'server',
+      });
+      writeDb(db);
+
+      res.json({
+        success: true,
+        message: `${user.name} (${user.memberId}) की Control Access सेटिंग अपडेट हो गई।`,
+        user: sanitizeUser(user),
+      });
+    } catch (err: any) {
+      res.status(500).json({
+        success: false,
+        message: 'Control Access अपडेट में त्रुटि: ' + err.message,
+      });
+    }
+  });
+
   // ==================== GOOGLE-FORM-STYLE PERMANENT RESPONSES INBOX ====================
   app.get('/api/admin/responses', requireAdminAuth, (_req: Request, res: Response) => {
     const db = readDb();
@@ -3770,7 +4004,7 @@ async function startServer() {
         submissionType: 'registration',
         submittedAt: new Date().toISOString(),
         name: 'Test Alert Check (EmoneyO)',
-        email: 'newuserhelpline@gmail.com',
+        email: 'In-App Support Desk',
         phone: '8877490845',
         sponsorId: 'EMO10ADMIN01',
         sponsorName: 'EmoneyO Official Head Office',
@@ -3858,7 +4092,7 @@ async function startServer() {
     });
   });
 
-  app.put('/api/admin/settings', requireAdminAuth, (req: Request, res: Response) => {
+  app.put('/api/admin/settings', requireMasterAuth, (req: Request, res: Response) => {
     try {
       const updates = { ...(req.body || {}) };
       const db = readDb();
@@ -3884,7 +4118,7 @@ async function startServer() {
   });
 
   // Non-destructive UNION MERGE from Firebase Firestore / JSON backup (NEVER deletes existing users)
-  app.post('/api/admin/cloud-merge', requireAdminAuth, (req: Request, res: Response) => {
+  app.post('/api/admin/cloud-merge', requireMasterAuth, (req: Request, res: Response) => {
     try {
       const {
         users: incomingUsers,
